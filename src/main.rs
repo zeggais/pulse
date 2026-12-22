@@ -21,6 +21,8 @@ use std::{
 fn main() -> eframe::Result {
     let viewport = ViewportBuilder::default()
         .with_title("Pulse")
+        // Let macOS keep the bundle icon instead of replacing it with the egui logo.
+        .with_icon(IconData::default())
         .with_titlebar_shown(false)
         .with_title_shown(false)
         .with_fullsize_content_view(true)
