@@ -32,7 +32,7 @@ fn avatar(
         if let Some(icon) = handle {
             p.image(
                 icon.id(),
-                rect(x - 2., y - 15., 30., 30.),
+                rect(x - 2., y - 14., 28., 28.),
                 rect(0., 0., 1., 1.),
                 Color32::WHITE,
             );
@@ -45,66 +45,52 @@ fn avatar(
         .find(char::is_ascii_alphanumeric)
         .unwrap_or('?')
         .to_ascii_uppercase();
-    let color = [pal.green, pal.purple, pal.blue, pal.orange][(letter as usize) % 4];
-    p.rect_filled(rect(x + 1., y - 12., 24., 24.), 7., tint(color, 31));
-    txt(p, x + 13., y, MID, letter, 13., color);
+    p.rect_filled(rect(x + 1., y - 11., 22., 22.), 6., tint(pal.dim, 29));
+    txt(p, x + 12., y, MID, letter, 12., pal.soft);
 }
 
 impl Pulse {
-    pub fn table(&mut self, ui: &mut Ui, r: Rect) {
+    fn table_toolbar(&mut self, ui: &mut Ui, right: f32, cy: f32) -> bool {
         let pal = palette(ui.ctx());
         let p = ui.painter().clone();
-        panel(&p, r);
-        let x = r.left() + 20.;
-        let y = r.top();
-        let w = r.width() - 40.;
-        let right = x + w;
         let mut reset = false;
-        let mut refresh = false;
-        let end = txt(
-            &p,
-            x,
-            y + 34.,
-            LEFT,
-            if self.list.grouped {
-                "Apps and services"
-            } else {
-                "Processes"
-            },
-            19.,
-            pal.text,
-        )
-        .right();
-        txt(&p, end + 10., y + 35., LEFT, self.list.count, 14., pal.dim);
-        let bx = right - 493.;
-        p.rect_filled(rect(bx, y + 16., 219., 36.), 9., pal.bg);
+        let search = rect(right - 254., cy - 16., 254., 32.);
+        let modes = rect(search.left() - 198., cy - 16., 186., 32.);
+        p.rect_filled(modes, 8., pal.bg);
         for (i, name) in ["By app", "By process"].iter().enumerate() {
-            let b = rect(bx + 3. + i as f32 * 107., y + 19., 106., 30.);
+            let b = rect(modes.left() + 3. + i as f32 * 90., cy - 13., 90., 26.);
             let res = hit(ui, b, ("mode", i));
-            if res.clicked() {
+            if res.clicked() && self.list.grouped != (i == 0) {
                 self.list.grouped = i == 0;
                 reset = true;
             }
             let active = self.list.grouped == (i == 0);
-            if active || res.hovered() {
-                p.rect_filled(b, 7., if active { pal.text } else { pal.high });
+            if active {
+                p.rect(
+                    b,
+                    6.,
+                    pal.panel,
+                    Stroke::new(1_f32, pal.line),
+                    StrokeKind::Inside,
+                );
+            } else if res.hovered() {
+                p.rect_filled(b, 6., pal.high);
             }
             txt(
                 &p,
                 b.center().x,
-                b.center().y,
+                cy,
                 MID,
                 name,
-                12.5,
-                if active { pal.panel } else { pal.soft },
+                14.,
+                if active { pal.text } else { pal.soft },
             );
         }
-        let search = rect(right - 260., y + 16., 260., 36.);
         let sx = search.left();
         p.rect(
             search,
-            9.,
-            pal.bg,
+            8.,
+            pal.header,
             Stroke::new(
                 1_f32,
                 if self.search_focus {
@@ -115,13 +101,11 @@ impl Pulse {
             ),
             StrokeKind::Inside,
         );
-        p.circle_stroke(pos2(sx + 18., y + 33.), 5.6, Stroke::new(1.6_f32, pal.dim));
-        p.line_segment(
-            [pos2(sx + 22., y + 37.), pos2(sx + 26., y + 41.)],
-            Stroke::new(1.6_f32, pal.dim),
-        );
+        let lens = Stroke::new(1.5_f32, pal.dim);
+        p.circle_stroke(pos2(sx + 15., cy - 1.), 5., lens);
+        p.line_segment([pos2(sx + 19., cy + 3.), pos2(sx + 23., cy + 7.)], lens);
         let res = ui.put(
-            rect(sx + 34., y + 20., 193., 28.),
+            rect(sx + 30., cy - 14., 193., 28.),
             TextEdit::singleline(&mut self.list.query)
                 .frame(false)
                 .vertical_align(Align::Center)
@@ -135,42 +119,65 @@ impl Pulse {
         }
         self.search_focus = res.has_focus();
         reset |= res.changed();
-        if !self.list.query.is_empty() {
-            let clear = hit(ui, rect(right - 32., y + 19., 30., 30.), "clear");
-            txt(&p, right - 17., y + 34., MID, "×", 18., pal.soft);
+        if self.list.query.is_empty() {
+            txt(&p, right - 10., cy, RIGHT, "⌘F", 11.5, pal.dim);
+        } else {
+            let clear = hit(ui, rect(right - 31., cy - 14., 28., 28.), "clear");
+            let color = if clear.hovered() { pal.text } else { pal.dim };
+            txt(&p, right - 17., cy, MID, "×", 18., color);
             if clear.clicked() {
                 self.list.query.clear();
                 reset = true;
             }
+            clear.on_hover_text("Clear search");
         }
+        reset
+    }
 
+    pub fn table(&mut self, ui: &mut Ui, r: Rect) {
+        let pal = palette(ui.ctx());
+        let p = ui.painter().clone();
+        panel(&p, r);
+        let x = r.left() + 18.;
+        let y = r.top();
+        let w = r.width() - 36.;
+        let right = x + w;
+        let mut reset = self.table_toolbar(ui, right, y + 28.);
+        let mut refresh = false;
         let cols = [
             (Sort::Name, 0.),
-            (Sort::Pid, 0.358),
-            (Sort::Cpu, 0.483),
-            (Sort::Ram, 0.623),
-            (Sort::Read, 0.746),
-            (Sort::Write, 0.863),
-            (Sort::User, 0.897),
+            (Sort::Pid, 0.36),
+            (Sort::Cpu, 0.475),
+            (Sort::Ram, 0.62),
+            (Sort::Read, 0.745),
+            (Sort::Write, 0.87),
+            (Sort::User, 0.9),
         ];
-        p.rect_filled(
-            rect(r.left() + 1., y + 66., r.width() - 2., 34.),
-            0.,
-            pal.header,
+        let at = |i: usize| x + cols[i].1 * w;
+        let header = rect(r.left() + 1., y + 56., r.width() - 2., 30.);
+        p.rect_filled(header, 0., pal.header);
+        p.hline(
+            header.x_range(),
+            header.bottom(),
+            Stroke::new(1_f32, pal.line),
         );
-        for (sort, t) in cols {
-            let at = x + w * t;
+        for (i, (sort, _)) in cols.iter().copied().enumerate() {
             let left = matches!(sort, Sort::Name | Sort::User);
             let selected = self.list.sort == sort;
-            let region = rect(
-                at - if left { 0. } else { 90. },
-                y + 66.,
-                if sort == Sort::Name { w * 0.26 } else { 94. },
-                34.,
-            );
+            let (start, end) = match sort {
+                Sort::Name => (x, at(1) - 57.),
+                Sort::Pid => (at(1) - 57., at(1) + 10.),
+                Sort::User => (at(5) + 10., right),
+                _ => (at(i - 1) + 10., at(i) + 10.),
+            };
+            let region = rect(start, header.top(), end - start, header.height());
             let res = hit(ui, region, ("col", sort as u8));
             let color = if selected {
-                pal.green
+                match sort {
+                    Sort::Ram => pal.purple,
+                    Sort::Read | Sort::Write => pal.blue,
+                    _ => pal.green,
+                }
             } else if res.hovered() {
                 pal.text
             } else {
@@ -178,11 +185,11 @@ impl Pulse {
             };
             let name = txt(
                 &p,
-                at,
-                y + 83.,
+                at(i),
+                header.center().y,
                 if left { LEFT } else { RIGHT },
                 sort.label(),
-                12.5,
+                14.,
                 color,
             );
             if selected {
@@ -193,7 +200,7 @@ impl Pulse {
                     } else {
                         name.left() - 11.
                     },
-                    y + 83.,
+                    header.center().y,
                     !self.list.ascending,
                     color,
                 );
@@ -223,7 +230,27 @@ impl Pulse {
         if reset {
             self.list.refresh(&self.data);
         }
-        let body = rect(r.left() + 1., y + 100., r.width() - 2., r.height() - 112.);
+        let title = if self.list.grouped {
+            "Apps and services"
+        } else {
+            "Processes"
+        };
+        let label = txt(&p, x, y + 28., LEFT, title, 16., pal.text);
+        numeric(
+            &p,
+            label.right() + 10.,
+            y + 28.,
+            LEFT,
+            self.list.count,
+            12.,
+            pal.dim,
+        );
+        let body = rect(
+            header.left(),
+            header.bottom(),
+            header.width(),
+            r.height() - 94.,
+        );
         if self.list.rows.is_empty() {
             txt(
                 &p,
@@ -248,36 +275,41 @@ impl Pulse {
             scroll = scroll.vertical_scroll_offset(0.);
             self.reset_scroll = false;
         }
-        scroll.show_rows(&mut child, 43., self.list.rows.len(), |ui, range| {
+        const ROW_HEIGHT: f32 = 44.;
+        scroll.show_rows(&mut child, ROW_HEIGHT, self.list.rows.len(), |ui, range| {
             for index in range {
-                let (_, r) = ui.allocate_space(vec2(body.width(), 43.));
+                let (_, r) = ui.allocate_space(vec2(body.width(), ROW_HEIGHT));
                 let row = &self.list.rows[index];
                 let proc = &row.proc;
                 let res = hit(ui, r, ("proc", proc.pid, row.child));
-                let open = self.list.expanded.contains(&row.key);
+                let group = row.children > 1;
+                let open = group && self.list.expanded.contains(&row.key);
+                let selected = !group
+                    && self.selected.as_ref().is_some_and(|s| {
+                        s.pid == proc.pid && s.path == proc.path && proc.age >= s.age
+                    });
                 let p = ui.painter();
                 let cy = r.center().y;
-                if res.hovered() || row.child || open {
-                    p.rect_filled(
-                        r,
-                        0.,
-                        if res.hovered() {
-                            pal.high
-                        } else {
-                            tint(pal.blue, 9)
-                        },
-                    );
+                if selected {
+                    p.rect_filled(r, 0., tint(pal.green, 25));
+                    p.rect_filled(rect(r.left() + 1., cy - 13., 3., 26.), 2., pal.green);
+                } else if res.hovered() {
+                    p.rect_filled(r, 0., pal.high);
+                } else if open || row.child {
+                    p.rect_filled(r, 0., pal.header);
+                }
+                if row.child {
+                    p.vline(x + 24., r.y_range(), Stroke::new(1_f32, pal.line));
                 }
                 p.hline(
                     x..=right,
                     r.bottom(),
-                    Stroke::new(1_f32, tint(pal.line, 140)),
+                    Stroke::new(1_f32, tint(pal.line, 100)),
                 );
-                let group = row.children > 1;
                 let ix = x + if row.child {
-                    40.
+                    37.
                 } else if self.list.grouped {
-                    20.
+                    18.
                 } else {
                     0.
                 };
@@ -296,27 +328,8 @@ impl Pulse {
                     }
                 }
                 avatar(ui, &mut self.icons, ix, cy, proc);
-                let at = |n: usize| x + cols[n].1 * w;
-                let text_x = ix + 36.;
+                let text_x = ix + 32.;
                 let max_width = at(1) - 62. - text_x;
-                let title = if group {
-                    format!("{}  ({})", proc.name, row.children)
-                } else {
-                    proc.name.clone()
-                };
-                let detail = if !group
-                    && (row.child
-                        || !self.list.grouped
-                        || proc.path != row.key
-                        || bundle(&proc.path).is_none())
-                {
-                    self.data
-                        .processes
-                        .iter()
-                        .find(|q| q.pid == proc.parent && q.pid > 1 && q.pid != proc.pid)
-                } else {
-                    None
-                };
                 if group {
                     group_label(
                         p,
@@ -324,15 +337,20 @@ impl Pulse {
                         &proc.name,
                         row.children,
                     );
-                } else if let Some(parent) = detail {
-                    clipped(p, text_x, cy - 7., max_width, &title, 13., pal.text);
+                } else if let Some(parent) = self
+                    .data
+                    .processes
+                    .iter()
+                    .find(|q| q.pid == proc.parent && q.pid > 1 && q.pid != proc.pid)
+                {
+                    clipped(p, text_x, cy - 7., max_width, &proc.name, 14., pal.text);
                     clipped(
                         p,
                         text_x,
                         cy + 9.,
                         max_width,
-                        &format!("Parent  {} ({})", parent.name, parent.pid),
-                        10.5,
+                        &format!("Parent · {} ({})", parent.name, parent.pid),
+                        12.,
                         pal.dim,
                     );
                 } else {
@@ -341,8 +359,8 @@ impl Pulse {
                         text_x,
                         cy,
                         max_width,
-                        &title,
-                        13.8,
+                        &proc.name,
+                        14.,
                         if row.child { pal.soft } else { pal.text },
                     );
                 }
@@ -351,7 +369,7 @@ impl Pulse {
                 } else {
                     proc.pid.to_string()
                 };
-                txt(p, at(1), cy, RIGHT, pid, -12.5, pal.dim);
+                numeric(p, at(1), cy, RIGHT, pid, 13., pal.dim);
                 metrics(p, cy, &at, row, &self.data);
                 clipped(
                     p,
@@ -385,7 +403,9 @@ impl Pulse {
                 }
                 if group {
                     res.on_hover_text(format!(
-                        "{title} · Click to {}",
+                        "{} ({}) · Click to {}",
+                        proc.name,
+                        row.children,
                         if open { "collapse" } else { "expand" }
                     ));
                 } else {
@@ -413,34 +433,169 @@ impl Pulse {
         }
         let proc = &*old;
         let mut open = true;
-        Window::new("Process details").id(Id::new("inspector")).resizable(false).collapsible(false).open(&mut open)
-            .default_width(430.).anchor(Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
-            ui.set_width(430.);
-            ui.add_space(12.);
-            ui.label(RichText::new(&proc.name).font(face(20.)));
-            if now.is_none(){ui.colored_label(pal.orange,"The process has exited or is no longer accessible.");}
-            ui.add_space(14.);
-            let parent=self.data.processes.iter().find(|p|p.pid==proc.parent).map(|p|format!("{} ({})",p.name,p.pid)).unwrap_or_else(||proc.parent.to_string());
-            Grid::new("details").spacing(vec2(24.,8.)).show(ui,|ui|{
-                for (k,v) in [("PID",proc.pid.to_string()),("Parent",parent),("User",proc.user.clone()),("Elapsed time",if proc.age==0{"—".into()}else{duration(proc.age)}),
-                    ("CPU",if proc.measured{pct(proc.cpu)}else{"—".into()}),
-                    (if proc.rss {"Resident memory (RSS)"}else{"Memory footprint"},if proc.measured{ram(proc.ram)}else{"—".into()}),
-                    ("Read",io(proc,proc.read)),("Write",io(proc,proc.write))]{
-                    ui.label(RichText::new(k).color(pal.soft));ui.label(v);ui.end_row();
+        Window::new("Process details")
+            .id(Id::new("inspector"))
+            .resizable(false)
+            .collapsible(false)
+            .open(&mut open)
+            .frame(
+                Frame::window(&ctx.style())
+                    .inner_margin(18.)
+                    .corner_radius(14.),
+            )
+            .default_width(410.)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(410.);
+                ui.add_space(12.);
+                let (header, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::hover());
+                let cy = header.center().y;
+                avatar(ui, &mut self.icons, header.left(), cy, proc);
+                let label_x = header.left() + 36.;
+                clipped(
+                    ui.painter(),
+                    label_x,
+                    cy - 9.,
+                    header.width() - 36.,
+                    &proc.name,
+                    18.,
+                    pal.text,
+                );
+                numeric(
+                    ui.painter(),
+                    label_x,
+                    cy + 11.,
+                    LEFT,
+                    format!("PID {}", proc.pid),
+                    12.,
+                    pal.soft,
+                );
+                if now.is_none() {
+                    ui.add_space(10.);
+                    ui.colored_label(
+                        pal.orange,
+                        "The process has exited or is no longer accessible.",
+                    );
+                }
+                let parent = self
+                    .data
+                    .processes
+                    .iter()
+                    .find(|p| p.pid == proc.parent)
+                    .map(|p| format!("{} ({})", p.name, p.pid))
+                    .unwrap_or_else(|| proc.parent.to_string());
+                let elapsed = if proc.age == 0 {
+                    "—".into()
+                } else {
+                    duration(proc.age)
+                };
+                let memory = if proc.rss {
+                    "Resident memory (RSS)"
+                } else {
+                    "Memory footprint"
+                };
+                ui.add_space(12.);
+                for (key, value) in [
+                    ("Parent", parent),
+                    ("User", proc.user.clone()),
+                    ("Elapsed time", elapsed),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(26.);
+                        ui.label(RichText::new(key).size(13.).color(pal.soft));
+                        ui.add_space(16.);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add(
+                                Label::new(RichText::new(value).font(face(13.)))
+                                    .wrap()
+                                    .selectable(true),
+                            );
+                        });
+                    });
+                }
+                ui.add_space(7.);
+                ui.separator();
+                ui.add_space(7.);
+                for (key, value) in [
+                    (
+                        "CPU",
+                        if proc.measured {
+                            pct(proc.cpu)
+                        } else {
+                            "—".into()
+                        },
+                    ),
+                    (
+                        memory,
+                        if proc.measured {
+                            ram(proc.ram)
+                        } else {
+                            "—".into()
+                        },
+                    ),
+                    ("Read", io(proc, proc.read)),
+                    ("Write", io(proc, proc.write)),
+                ] {
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::hover());
+                    txt(
+                        ui.painter(),
+                        r.left(),
+                        r.center().y,
+                        LEFT,
+                        key,
+                        -14.,
+                        pal.soft,
+                    );
+                    numeric(
+                        ui.painter(),
+                        r.right(),
+                        r.center().y,
+                        RIGHT,
+                        value,
+                        14.,
+                        pal.text,
+                    );
+                }
+                if proc.rss {
+                    ui.add_space(7.);
+                    let note = "macOS limits access to this process. Pulse reads average CPU usage \
+                                and resident memory (RSS) from ps.";
+                    ui.label(RichText::new(note).size(12.).color(pal.dim));
+                }
+                ui.add_space(8.);
+                ui.separator();
+                ui.add_space(9.);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Executable").font(face(13.)).color(pal.soft));
+                    if !proc.path.is_empty() {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let copy = Button::new(RichText::new("Copy path").font(face(12.)))
+                                .min_size(vec2(82., 26.))
+                                .corner_radius(6.);
+                            if ui.add(copy).clicked() {
+                                ctx.copy_text(proc.path.clone());
+                            }
+                        });
+                    }
+                });
+                ui.add_space(7.);
+                if proc.path.is_empty() {
+                    ui.colored_label(pal.dim, "Path unavailable");
+                } else {
+                    ScrollArea::vertical()
+                        .id_salt(("path", proc.pid))
+                        .max_height(88.)
+                        .show(ui, |ui| {
+                            ui.add(
+                                Label::new(RichText::new(&proc.path).font(FontId::monospace(12.)))
+                                    .selectable(true)
+                                    .wrap(),
+                            );
+                        });
                 }
             });
-            ui.add_space(14.);
-            ui.label(RichText::new("Executable").color(pal.soft));
-            ui.add_space(4.);
-            if proc.path.is_empty(){ui.label("Path unavailable");}
-            else {
-                ui.add(Label::new(RichText::new(&proc.path).monospace()).selectable(true).wrap());
-                ui.add_space(10.);
-                if ui.button("Copy path").clicked(){ctx.copy_text(proc.path.clone());}
-            }
-            if proc.rss {ui.add_space(12.);ui.label("macOS restricts access to this process. Pulse uses ps for average CPU usage and resident memory (RSS).");}
-            ui.add_space(10.);
-        });
         if !open {
             self.selected = None;
         }
@@ -458,14 +613,14 @@ fn io(proc: &Proc, rate_value: f64) -> String {
 fn group_label(p: &Painter, area: Rect, name: &str, count: usize) {
     let pal = palette(p.ctx());
     let y = area.center().y;
-    let counter = txt(
+    let counter = numeric(
         p,
         area.right(),
         y,
         RIGHT,
         format!("({count})"),
-        12.5,
-        pal.soft,
+        11.5,
+        pal.dim,
     );
     clipped(
         p,
@@ -473,7 +628,7 @@ fn group_label(p: &Painter, area: Rect, name: &str, count: usize) {
         y,
         counter.left() - area.left() - 8.,
         name,
-        13.8,
+        14.,
         pal.text,
     );
 }
@@ -506,29 +661,32 @@ fn metrics(p: &Painter, y: f32, at: &impl Fn(usize) -> f32, row: &Row, data: &Sa
         ),
     ] {
         let a = at(i);
-        if frac > 0. {
-            let w = (at(i) - at(i - 1) - 14.).min(118.);
-            p.rect_filled(
-                rect(a - w, y + 11., (w * frac.min(1.)).max(1.5), 3.),
-                2.,
-                tint(color, 170),
-            );
+        if i == 2 && measured {
+            let w = (at(i) - at(i - 1) - 20.).min(88.);
+            let track = rect(a - w, y + 10., w, 2.);
+            p.rect_filled(track, 1., tint(pal.line, 155));
+            if frac > 0. {
+                let width = (w * frac.min(1.)).max(1.5);
+                p.rect_filled(track.with_max_x(track.left() + width), 1., tint(color, 210));
+            }
         }
-        let t = txt(
+        let t = numeric(
             p,
             a,
-            y,
+            if i == 2 { y - 2. } else { y },
             RIGHT,
             value,
-            13.5,
-            if measured { color } else { pal.dim },
+            14.,
+            if measured { pal.text } else { pal.dim },
         );
         if i == 3 && proc.rss {
-            txt(p, t.left() - 5., y, RIGHT, "RSS", 9., pal.dim);
+            txt(p, t.left() - 5., y, RIGHT, "RSS", 10., pal.dim);
         }
     }
-    txt(p, at(4), y, RIGHT, io(proc, proc.read), -13., pal.soft);
-    txt(p, at(5), y, RIGHT, io(proc, proc.write), -13., pal.soft);
+    for (column, value) in [(4, proc.read), (5, proc.write)] {
+        let color = if value > 0. { pal.soft } else { pal.dim };
+        numeric(p, at(column), y, RIGHT, io(proc, value), 13., color);
+    }
 }
 
 #[cfg(test)]

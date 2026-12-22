@@ -5,35 +5,46 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Default, Clone)]
-pub struct History(VecDeque<(Instant, [f64; 6])>);
-impl History {
-    pub fn push(&mut self, now: Instant, s: &Sample) {
-        self.0.push_back((
-            now,
-            [
-                s.cpu as f64,
-                s.used as f64,
-                s.read,
-                s.write,
-                s.download,
-                s.upload,
-            ],
-        ));
-        while self
-            .0
-            .front()
-            .is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(900))
-        {
-            self.0.pop_front();
+#[derive(Clone, Copy)]
+struct Reading {
+    usage: [f64; 2],
+    memory: f64,
+    disk: [f64; 2],
+    network: [f64; 2],
+}
+
+impl Reading {
+    fn new(s: &Sample) -> Self {
+        Self {
+            usage: [s.cpu as f64, 100. * s.used as f64 / s.total.max(1) as f64],
+            memory: s.used as f64,
+            disk: [s.read, s.write],
+            network: [s.download, s.upload],
         }
+    }
+    fn value(self, tab: Tab, channel: usize) -> f64 {
+        match tab {
+            Tab::Cpu => self.usage[0],
+            Tab::Ram => self.memory,
+            Tab::Disk => self.disk[channel],
+            Tab::Net => self.network[channel],
+            Tab::Home => self.usage[channel],
+        }
+    }
+}
+
+fn value_text(tab: Tab, value: f64) -> String {
+    match tab {
+        Tab::Home | Tab::Cpu => pct(value as f32),
+        Tab::Ram => ram(value as u64),
+        Tab::Disk | Tab::Net => rate(value),
     }
 }
 
 fn line(p: &Painter, points: Vec<Pos2>, bottom: f32, c: Color32) {
     let mut mesh = Mesh::default();
     for (i, pt) in points.iter().enumerate() {
-        mesh.colored_vertex(*pt, tint(c, 55));
+        mesh.colored_vertex(*pt, tint(c, 35));
         mesh.colored_vertex(pos2(pt.x, bottom), tint(c, 0));
         if i > 0 {
             let k = (i * 2) as u32;
@@ -43,14 +54,56 @@ fn line(p: &Painter, points: Vec<Pos2>, bottom: f32, c: Color32) {
     }
     p.add(mesh);
     if let Some(last) = points.last() {
-        p.circle_filled(*last, 5., tint(c, 42));
+        p.circle_filled(*last, 5., tint(c, 33));
         p.circle_filled(*last, 2.6, c);
     }
-    p.add(Shape::line(points, Stroke::new(1.9_f32, c)));
+    p.add(Shape::line(points, Stroke::new(2.3_f32, c)));
 }
 
+fn range_selector(ui: &Ui, r: Rect, span: &mut u32) {
+    let pal = palette(ui.ctx());
+    let p = ui.painter();
+    p.rect_filled(r, 6., pal.bg);
+    let inner = r.shrink(2.);
+    let w = inner.width() / 3.;
+    for (i, t) in [60, 300, 900].into_iter().enumerate() {
+        let b = rect(inner.left() + i as f32 * w, inner.top(), w, inner.height());
+        let res = hit(ui, b, ("span", t));
+        if res.clicked() {
+            *span = t;
+        }
+        let on = *span == t;
+        if on || res.hovered() {
+            p.rect_filled(b, 4., if on { pal.high } else { pal.panel });
+        }
+        txt(
+            p,
+            b.center().x,
+            b.center().y,
+            MID,
+            format!("{} min", t / 60),
+            12.,
+            if on { pal.text } else { pal.soft },
+        );
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct History(VecDeque<(Instant, Reading)>);
+
 impl History {
-    fn window(&self, end: Instant, span: u32) -> Vec<&(Instant, [f64; 6])> {
+    pub fn push(&mut self, now: Instant, s: &Sample) {
+        self.0.push_back((now, Reading::new(s)));
+        while self
+            .0
+            .front()
+            .is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(900))
+        {
+            self.0.pop_front();
+        }
+    }
+
+    fn window(&self, end: Instant, span: u32) -> Vec<&(Instant, Reading)> {
         let limit = Duration::from_secs(span.into());
         self.0
             .iter()
@@ -58,375 +111,233 @@ impl History {
             .take_while(|(t, _)| end.duration_since(*t) <= limit)
             .collect()
     }
-    fn plot(&self, ui: &Ui, area: Rect, tab: Tab, span: u32, s: &Sample, large: bool) {
+
+    fn plot(&self, ui: &Ui, area: Rect, tab: Tab, span: u32, channel: usize, total: u64) {
         let Some((end, _)) = self.0.back() else {
             return;
         };
-        let pal = palette(ui.ctx());
         let p = ui.painter();
+        let pal = palette(ui.ctx());
         let data = self.window(*end, span);
-        let (i, dual) = match tab {
-            Tab::Cpu => (0, false),
-            Tab::Ram => (1, false),
-            Tab::Disk => (2, true),
-            Tab::Net => (4, true),
-            _ => unreachable!(),
-        };
         let max = match tab {
-            Tab::Cpu => 100.,
-            Tab::Ram => s.total.max(1) as f64,
-            _ => {
-                data.iter()
-                    .map(|(_, v)| v[i].max(v[i + 1]))
-                    .fold(1., f64::max)
-                    * 1.12
+            Tab::Home | Tab::Cpu => 100.,
+            Tab::Ram => total.max(1) as f64,
+            Tab::Disk | Tab::Net => {
+                let peak = data
+                    .iter()
+                    .map(|(_, v)| v.value(tab, channel))
+                    .fold(0., f64::max);
+                // Even tick steps prevent repeated byte labels at low transfer rates.
+                let step = 10_f64.powf((peak / 4.).max(1.).log10().floor());
+                (peak / step / 4.).ceil().max(1.) * step * 4.
             }
         };
-        let format = |v: f64| match tab {
-            Tab::Cpu => pct(v as f32),
-            Tab::Ram => ram(v as u64),
-            _ => rate(v),
-        };
+        let percent = matches!(tab, Tab::Home | Tab::Cpu);
         let mut r = area;
+        r.min.x += if percent { 45. } else { 78. };
+        r.max.y -= 24.;
         let seconds = end
             .duration_since(data.last().unwrap().0)
             .as_secs_f32()
             .ceil()
             .clamp(4., span as f32);
-        if large {
-            r.min.x += 90.;
-            r.max.y -= 22.;
-            for k in 0..=2 {
-                let y = r.bottom() - r.height() * k as f32 / 2.;
-                p.hline(r.x_range(), y, Stroke::new(1_f32, pal.line));
-                txt(
-                    p,
-                    r.left() - 12.,
-                    y,
-                    RIGHT,
-                    format(max * k as f64 / 2.),
-                    -11.5,
-                    pal.dim,
-                );
-                let x = r.left() + r.width() * k as f32 / 2.;
-                let label = if k == 2 {
-                    "Now".into()
-                } else {
-                    format!("−{}", duration(seconds as u64 * (2 - k) / 2))
-                };
-                txt(
-                    p,
-                    x,
-                    r.bottom() + 16.,
-                    [LEFT, MID, RIGHT][k as usize],
-                    label,
-                    -11.5,
-                    pal.dim,
-                );
-            }
-        }
         let x = |t: Instant| r.right() - r.width() * end.duration_since(t).as_secs_f32() / seconds;
-        for offset in (0..=usize::from(dual)).rev() {
-            let pts = data
+        let y = |v: f64| r.bottom() - r.height() * (v / max).clamp(0., 1.) as f32;
+        for i in 0..=4 {
+            let value = max * i as f64 / 4.;
+            let at = y(value);
+            p.hline(r.x_range(), at, Stroke::new(1_f32, pal.line));
+            let label = if percent {
+                format!("{value:.0}%")
+            } else {
+                value_text(tab, value)
+            };
+            txt(p, r.left() - 11., at, RIGHT, label, -13., pal.soft);
+
+            let at = r.left() + r.width() * i as f32 / 4.;
+            if i > 0 && i < 4 {
+                p.vline(at, r.y_range(), Stroke::new(1_f32, tint(pal.line, 120)));
+            }
+            let age = (seconds * (4 - i) as f32 / 4.).round() as u64;
+            let tick = match age {
+                0 => "Now".to_owned(),
+                1..=59 => format!("−{age} s"),
+                _ if age.is_multiple_of(60) => format!("−{} min", age / 60),
+                _ => format!("−{}:{:02}", age / 60, age % 60),
+            };
+            let align = match i {
+                0 => LEFT,
+                4 => RIGHT,
+                _ => MID,
+            };
+            txt(p, at, r.bottom() + 17., align, tick, -13., pal.soft);
+        }
+        let single = [(channel, tab)];
+        let series: &[(usize, Tab)] = if tab == Tab::Home {
+            &[(0, Tab::Cpu), (1, Tab::Ram)]
+        } else {
+            &single
+        };
+        for &(index, metric) in series.iter().rev() {
+            let points = data
                 .iter()
                 .rev()
-                .map(|(t, v)| {
-                    pos2(
-                        x(*t),
-                        r.bottom() - r.height() * (v[i + offset] / max).clamp(0., 1.) as f32,
-                    )
-                })
+                .map(|(t, v)| pos2(x(*t), y(v.value(tab, index))))
                 .collect();
-            line(
-                p,
-                pts,
-                r.bottom(),
-                if offset == 0 {
-                    tab.color(pal)
-                } else {
-                    pal.purple
-                },
-            );
+            line(p, points, r.bottom(), metric.color(pal));
         }
-        if large && let Some(mouse) = ui.ctx().pointer_hover_pos().filter(|pt| r.contains(*pt)) {
-            let &&(nearest, v) = data
-                .iter()
-                .min_by(|a, b| {
-                    (x(a.0) - mouse.x)
-                        .abs()
-                        .total_cmp(&(x(b.0) - mouse.x).abs())
-                })
-                .unwrap();
-            let at = x(nearest);
-            if (at - mouse.x).abs() > 12. {
-                return;
-            }
-            p.vline(at, r.y_range(), Stroke::new(1_f32, pal.soft));
-            let age = end.duration_since(nearest).as_secs();
-            let mut label = format!("−{}    {}", duration(age), format(v[i]));
-            if dual {
-                label += &format!("  /  {}", format(v[i + 1]));
-            }
-            let g = p.layout_no_wrap(label, face(12.), pal.text);
-            let start = (at + 8.).min(r.right() - g.size().x - 14.);
-            p.rect_filled(rect(start, r.top(), g.size().x + 14., 24.), 5., pal.bg);
-            p.galley(pos2(start + 7., r.top() + 2.), g, pal.text);
+        let Some(mouse) = ui.ctx().pointer_hover_pos().filter(|pt| r.contains(*pt)) else {
+            return;
+        };
+        let &&(nearest, reading) = data
+            .iter()
+            .min_by(|a, b| {
+                (x(a.0) - mouse.x)
+                    .abs()
+                    .total_cmp(&(x(b.0) - mouse.x).abs())
+            })
+            .unwrap();
+        let at = x(nearest);
+        if (at - mouse.x).abs() > (r.width() / seconds * 0.6).max(12.) {
+            return;
         }
-    }
-    pub fn overview(&self, ui: &Ui, r: Rect, s: &Sample) -> Option<Tab> {
-        let pal = palette(ui.ctx());
-        let p = ui.painter();
-        let mut clicked = None;
-        let side = (r.width() * 0.32).clamp(320., 460.);
-        let scope = r.with_max_x(r.right() - side - 12.);
-        let ink = Color32::from_rgb(16, 44, 68);
-        let mint = Color32::from_rgb(79, 237, 201);
-        let rose = Color32::from_rgb(255, 154, 184);
-        let pale = Color32::from_rgb(190, 213, 228);
-        p.rect_filled(scope, 12., ink);
-        let x = scope.left() + 20.;
-        let y = scope.top();
-        let mem = 100. * s.used as f32 / s.total.max(1) as f32;
-        for (i, (tab, value, sub, c)) in [
-            (
-                Tab::Cpu,
-                pct(s.cpu),
-                format!("{} logical cores", s.cores.len()),
-                mint,
-            ),
-            (
-                Tab::Ram,
-                pct(mem),
-                format!("{} of {}", ram(s.used), ram(s.total)),
-                rose,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let top = y + 9. + i as f32 * 88.;
-            let b = rect(x - 11., top, 192., 87.);
-            let res = hit(ui, b, ("resource", i));
-            if res.hovered() {
-                p.rect_filled(b, 8., tint(c, 18));
+        p.vline(at, r.y_range(), Stroke::new(1_f32, pal.soft));
+        let age = end.duration_since(nearest).as_secs();
+        let mut text = if age == 0 {
+            "Now".to_owned()
+        } else {
+            format!("−{}", duration(age))
+        };
+        for &(index, metric) in series {
+            let value = reading.value(tab, index);
+            let point = pos2(at, y(value));
+            p.circle_filled(point, 5., pal.panel);
+            p.circle_filled(point, 3.5, metric.color(pal));
+            text.push_str("     ");
+            if tab == Tab::Home {
+                text.push_str(metric.label());
+                text.push(' ');
             }
-            if res.clicked() {
-                clicked = Some(tab);
-            }
-            tab.icon(p, pos2(x + 9., top + 15.), c);
-            txt(p, x + 26., top + 15., LEFT, tab.label(), 14., c);
-            txt(p, x - 1., top + 43., LEFT, value, 29., Color32::WHITE);
-            txt(p, x, top + 69., LEFT, sub, -12., pale);
+            text.push_str(&value_text(tab, value));
         }
-        let graph = Rect::from_min_max(
-            pos2(x + 188., y + 24.),
-            scope.right_bottom() - vec2(65., 35.),
-        );
-        for i in 0..=4 {
-            let at = graph.bottom() - graph.height() * i as f32 / 4.;
-            p.hline(graph.x_range(), at, Stroke::new(1_f32, tint(pale, 44)));
-            txt(
-                p,
-                graph.right() + 11.,
-                at,
-                LEFT,
-                format!("{}%", 25 * i),
-                11.,
-                pale,
-            );
-        }
-        for i in 0..=8 {
-            let at = graph.left() + graph.width() * i as f32 / 8.;
-            p.vline(at, graph.y_range(), Stroke::new(1_f32, tint(pale, 22)));
-        }
-        if let Some((end, _)) = self.0.back() {
-            let samples = self.window(*end, 60);
-            let span = end
-                .duration_since(samples.last().unwrap().0)
-                .as_secs_f32()
-                .max(1.);
-            let xpos = |t: Instant| {
-                graph.right() - graph.width() * end.duration_since(t).as_secs_f32() / span
-            };
-            let load = |v: &[f64; 6], i: usize| {
-                if i == 0 {
-                    v[0] as f32
-                } else {
-                    100. * v[1] as f32 / s.total.max(1) as f32
-                }
-            };
-            for (i, c) in [(1, rose), (0, mint)] {
-                let points = samples
-                    .iter()
-                    .rev()
-                    .map(|(t, v)| {
-                        pos2(
-                            xpos(*t),
-                            graph.bottom() - graph.height() * load(v, i) / 100.,
-                        )
-                    })
-                    .collect();
-                line(p, points, graph.bottom(), c);
-            }
-            txt(
-                p,
-                graph.left(),
-                graph.bottom() + 18.,
-                LEFT,
-                format!("−{} s", span.round()),
-                11.5,
-                pale,
-            );
-            txt(
-                p,
-                graph.right(),
-                graph.bottom() + 18.,
-                RIGHT,
-                "Now",
-                11.5,
-                pale,
-            );
-            if let Some(cursor) = ui
-                .ctx()
-                .pointer_hover_pos()
-                .filter(|pos| graph.contains(*pos))
-            {
-                let &&(t, v) = samples
-                    .iter()
-                    .min_by(|a, b| {
-                        (xpos(a.0) - cursor.x)
-                            .abs()
-                            .total_cmp(&(xpos(b.0) - cursor.x).abs())
-                    })
-                    .unwrap();
-                p.vline(xpos(t), graph.y_range(), Stroke::new(1_f32, Color32::WHITE));
-                let bx = (xpos(t) - 91.).clamp(graph.left(), graph.right() - 182.);
-                let by = graph.top() + 4.;
-                p.rect_filled(rect(bx, by, 182., 27.), 6., pal.panel);
-                txt(
-                    p,
-                    bx + 9.,
-                    by + 13.,
-                    LEFT,
-                    format!("CPU  {}", pct(load(&v, 0))),
-                    12.,
-                    pal.green,
-                );
-                txt(
-                    p,
-                    bx + 173.,
-                    by + 13.,
-                    RIGHT,
-                    format!("RAM  {}", pct(load(&v, 1))),
-                    12.,
-                    pal.purple,
-                );
-            }
-        }
-        let io = r.with_min_x(r.right() - side);
-        panel(p, io);
-        p.hline(
-            io.left() + 18. ..=io.right() - 18.,
-            io.center().y,
+        let g = p.layout_no_wrap(text, face(14.), pal.text);
+        let w = g.size().x + 20.;
+        let left = if at + w + 10. > r.right() {
+            at - w - 10.
+        } else {
+            at + 10.
+        };
+        let tooltip = rect(left.min(r.right() - w).max(r.left()), r.top() + 5., w, 28.);
+        p.rect(
+            tooltip,
+            5.,
+            pal.panel,
             Stroke::new(1_f32, pal.line),
+            StrokeKind::Inside,
         );
-        for (i, (tab, a, b, first, second)) in [
-            (Tab::Disk, "Read", "Write", s.read, s.write),
-            (Tab::Net, "Download", "Upload", s.download, s.upload),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = io.left() + 18.;
-            let y = io.top() + i as f32 * io.height() / 2.;
-            let response = hit(ui, rect(io.left(), y, side, io.height() / 2.), ("io", i));
-            if response.clicked() {
-                clicked = Some(tab);
-            }
-            if response.hovered() {
-                p.rect_filled(response.rect, 10., tint(tab.color(pal), 12));
-            }
-            tab.icon(p, pos2(x + 9., y + 22.), tab.color(pal));
-            txt(p, x + 27., y + 22., LEFT, tab.label(), 15., pal.text);
-            for (j, (title, value, color)) in [(a, first, tab.color(pal)), (b, second, pal.purple)]
-                .into_iter()
-                .enumerate()
-            {
-                let cy = y + 49. + j as f32 * 23.;
-                p.circle_filled(pos2(x + 3., cy), 3., color);
-                txt(p, x + 13., cy, LEFT, title, -12.5, pal.soft);
-                txt(p, x + 177., cy, RIGHT, rate(value), 13.5, pal.text);
-            }
-            self.plot(
-                ui,
-                rect(x + 196., y + 23., side - 234., 50.),
-                tab,
-                60,
-                s,
-                false,
-            );
-        }
-        clicked
+        p.galley(tooltip.center() - g.size() * 0.5, g, pal.text);
     }
+
     pub fn detail(&self, ui: &Ui, r: Rect, tab: Tab, s: &Sample, span: &mut u32) {
         let pal = palette(ui.ctx());
         let p = ui.painter();
         panel(p, r);
         let x = r.left() + 20.;
         let y = r.top();
-        let side = (r.width() * 0.32).clamp(300., 445.);
+        if tab == Tab::Home {
+            let reading = Reading::new(s);
+            for (index, metric) in [Tab::Cpu, Tab::Ram].into_iter().enumerate() {
+                let left = x + index as f32 * 176.;
+                p.circle_filled(pos2(left + 5., y + 30.), 5., metric.color(pal));
+                let label = txt(p, left + 18., y + 30., LEFT, metric.label(), 15., pal.soft);
+                txt(
+                    p,
+                    label.right() + 10.,
+                    y + 29.,
+                    LEFT,
+                    pct(reading.usage[index] as f32),
+                    23.,
+                    pal.text,
+                );
+            }
+            range_selector(ui, rect(r.right() - 180., y + 14., 160., 32.), span);
+            self.plot(
+                ui,
+                rect(x, y + 66., r.width() - 44., r.height() - 84.),
+                tab,
+                *span,
+                0,
+                s.total,
+            );
+            return;
+        }
+        let side = (r.width() * 0.32).clamp(280., 425.);
         let divider = r.right() - side;
+        let c = tab.color(pal);
+        let selector = rect(divider - 176., y + 14., 160., 32.);
+        range_selector(ui, selector, span);
+        let mut channel = 0;
+        if matches!(tab, Tab::Disk | Tab::Net) {
+            let id = ui.id().with(("channel", tab as u8));
+            channel = ui.data(|d| d.get_temp::<usize>(id).unwrap_or_default());
+            let labels = if tab == Tab::Disk {
+                ["Read", "Write"]
+            } else {
+                ["Download", "Upload"]
+            };
+            let options = rect(x, y + 14., 178., 32.);
+            p.rect_filled(options, 7., pal.bg);
+            for (i, label) in labels.into_iter().enumerate() {
+                let b = rect(x + 2. + i as f32 * 87., y + 16., 87., 28.);
+                if hit(ui, b, ("channel", i)).clicked() {
+                    channel = i;
+                    ui.data_mut(|d| d.insert_temp(id, i));
+                    ui.ctx().request_repaint();
+                }
+                if channel == i {
+                    p.rect_filled(b, 6., pal.high);
+                }
+                txt(
+                    p,
+                    b.center().x,
+                    b.center().y,
+                    MID,
+                    label,
+                    14.,
+                    if channel == i { c } else { pal.soft },
+                );
+            }
+            if selector.left() - options.right() > 112. {
+                txt(
+                    p,
+                    options.right() + 12.,
+                    y + 30.,
+                    LEFT,
+                    rate(Reading::new(s).value(tab, channel)),
+                    16.,
+                    pal.text,
+                );
+            }
+        } else {
+            let value = if tab == Tab::Cpu {
+                pct(s.cpu)
+            } else {
+                ram(s.used)
+            };
+            txt(p, x, y + 30., LEFT, value, 25., c);
+        }
+        self.plot(
+            ui,
+            rect(x, y + 68., divider - x - 24., r.height() - 86.),
+            tab,
+            *span,
+            channel,
+            s.total,
+        );
         p.vline(
             divider,
             y + 18. ..=r.bottom() - 18.,
             Stroke::new(1_f32, pal.line),
-        );
-        let c = tab.color(pal);
-        let (first, second) = match tab {
-            Tab::Cpu => (format!("CPU   {}", pct(s.cpu)), None),
-            Tab::Ram => (format!("RAM   {}", ram(s.used)), None),
-            Tab::Disk => (
-                format!("Read   {}", rate(s.read)),
-                Some(format!("Write   {}", rate(s.write))),
-            ),
-            Tab::Net => (
-                format!("Download   {}", rate(s.download)),
-                Some(format!("Upload   {}", rate(s.upload))),
-            ),
-            _ => unreachable!(),
-        };
-        p.circle_filled(pos2(x + 4., y + 30.), 4., c);
-        let end = txt(p, x + 16., y + 30., LEFT, first, 15., pal.text).right();
-        if let Some(label) = second {
-            p.circle_filled(pos2(end + 22., y + 30.), 4., pal.purple);
-            txt(p, end + 34., y + 30., LEFT, label, 15., pal.text);
-        }
-        for (i, t) in [60, 300, 900].into_iter().enumerate() {
-            let b = rect(divider - 191. + i as f32 * 57., y + 16., 55., 28.);
-            let res = hit(ui, b, ("span", t));
-            if res.clicked() {
-                *span = t;
-            }
-            if t == *span || res.hovered() {
-                p.rect_filled(b, 7., pal.high);
-            }
-            txt(
-                p,
-                b.center().x,
-                b.center().y,
-                MID,
-                format!("{} min", t / 60),
-                12.,
-                if t == *span { pal.text } else { pal.dim },
-            );
-        }
-        self.plot(
-            ui,
-            rect(x - 9., y + 64., divider - x - 18., r.height() - 80.),
-            tab,
-            *span,
-            s,
-            true,
         );
         let left = divider + 22.;
         let right = r.right() - 22.;
@@ -447,19 +358,22 @@ impl History {
                     -12.,
                     pal.soft,
                 );
-                let n = s.cores.len().div_ceil(2).max(1);
+                let columns = s.cores.len().div_ceil(12).clamp(2, 4);
+                let n = s.cores.len().div_ceil(columns).max(1);
                 let step = ((r.height() - 59.) / n as f32).min(30.);
+                let bw = (width + 12.) / columns as f32 - 12.;
                 for (i, load) in s.cores.iter().enumerate() {
-                    let x = left + (i / n) as f32 * (width + 18.) / 2.;
+                    let x = left + (i / n) as f32 * (bw + 12.);
                     let y = y + 50. + (i % n) as f32 * step + step / 2.;
-                    let bw = (width - 18.) / 2.;
                     txt(p, x, y, LEFT, format!("{:02}", i + 1), 11., pal.dim);
-                    bar(
-                        p,
-                        rect(x + 20., y - 2.5, bw - 61., 5.),
-                        *load / 100.,
-                        pal.green,
-                    );
+                    if bw >= 75. {
+                        bar(
+                            p,
+                            rect(x + 20., y - 2.5, bw - 57., 5.),
+                            *load / 100.,
+                            pal.green,
+                        );
+                    }
                     txt(p, x + bw, y, RIGHT, format!("{load:.0}%"), 11.5, pal.soft);
                 }
             }
@@ -540,6 +454,28 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chart_switches_between_input_and_output_without_combining_rates() {
+        let reading = Reading::new(&Sample {
+            cpu: 35.,
+            used: 3 << 30,
+            total: 8 << 30,
+            read: 10.,
+            write: 30.,
+            download: 500.,
+            upload: 25.,
+            ..Default::default()
+        });
+        assert_eq!(reading.value(Tab::Home, 0), 35.);
+        assert_eq!(reading.value(Tab::Home, 1), 37.5);
+        assert_eq!(reading.value(Tab::Cpu, 0), 35.);
+        assert_eq!(reading.value(Tab::Ram, 0), (3_u64 << 30) as f64);
+        assert_eq!(reading.value(Tab::Disk, 0), 10.);
+        assert_eq!(reading.value(Tab::Disk, 1), 30.);
+        assert_eq!(reading.value(Tab::Net, 0), 500.);
+        assert_eq!(reading.value(Tab::Net, 1), 25.);
+    }
 
     #[test]
     fn history_evicts_expired_samples_after_a_gap() {

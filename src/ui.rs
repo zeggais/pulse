@@ -15,32 +15,32 @@ pub struct Palette {
     pub header: Color32,
 }
 const LIGHT: Palette = Palette {
-    bg: Color32::from_rgb(237, 242, 246),
+    bg: Color32::from_rgb(245, 246, 248),
     panel: Color32::from_rgb(255, 255, 255),
-    high: Color32::from_rgb(227, 239, 247),
-    line: Color32::from_rgb(211, 223, 231),
-    text: Color32::from_rgb(18, 46, 69),
-    soft: Color32::from_rgb(61, 85, 105),
-    dim: Color32::from_rgb(86, 110, 128),
-    green: Color32::from_rgb(0, 109, 104),
-    purple: Color32::from_rgb(162, 51, 96),
-    blue: Color32::from_rgb(21, 95, 177),
-    orange: Color32::from_rgb(158, 82, 10),
-    header: Color32::from_rgb(243, 247, 250),
+    high: Color32::from_rgb(230, 235, 239),
+    line: Color32::from_rgb(223, 228, 233),
+    text: Color32::from_rgb(24, 33, 40),
+    soft: Color32::from_rgb(69, 83, 97),
+    dim: Color32::from_rgb(93, 106, 119),
+    green: Color32::from_rgb(0, 120, 97),
+    purple: Color32::from_rgb(67, 90, 192),
+    blue: Color32::from_rgb(9, 103, 157),
+    orange: Color32::from_rgb(165, 80, 20),
+    header: Color32::from_rgb(239, 242, 245),
 };
 const DARK: Palette = Palette {
-    bg: Color32::from_rgb(11, 19, 30),
-    panel: Color32::from_rgb(21, 34, 49),
-    high: Color32::from_rgb(34, 57, 76),
-    line: Color32::from_rgb(53, 74, 93),
-    text: Color32::from_rgb(236, 244, 251),
-    soft: Color32::from_rgb(190, 208, 223),
-    dim: Color32::from_rgb(155, 179, 199),
-    green: Color32::from_rgb(82, 228, 199),
-    purple: Color32::from_rgb(255, 148, 185),
-    blue: Color32::from_rgb(116, 189, 255),
-    orange: Color32::from_rgb(255, 184, 106),
-    header: Color32::from_rgb(27, 44, 62),
+    bg: Color32::from_rgb(17, 19, 21),
+    panel: Color32::from_rgb(25, 28, 32),
+    high: Color32::from_rgb(41, 47, 54),
+    line: Color32::from_rgb(48, 53, 60),
+    text: Color32::from_rgb(242, 244, 246),
+    soft: Color32::from_rgb(195, 202, 210),
+    dim: Color32::from_rgb(155, 166, 179),
+    green: Color32::from_rgb(88, 213, 177),
+    purple: Color32::from_rgb(152, 169, 255),
+    blue: Color32::from_rgb(111, 191, 234),
+    orange: Color32::from_rgb(243, 180, 118),
+    header: Color32::from_rgb(32, 36, 42),
 };
 pub fn palette(ctx: &Context) -> &'static Palette {
     match ctx.theme() {
@@ -54,11 +54,11 @@ pub const RIGHT: Align2 = Align2::RIGHT_CENTER;
 
 pub fn setup(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
-    let file = std::fs::read("/System/Library/Fonts/Avenir Next.ttc").ok();
+    let file = std::fs::read("/System/Library/Fonts/HelveticaNeue.ttc").ok();
     for (name, index, family) in [
-        ("medium", 5, FontFamily::Proportional),
-        ("demi", 2, FontFamily::Name("demi".into())),
-        ("bold", 0, FontFamily::Name("bold".into())),
+        ("regular", 0, FontFamily::Proportional),
+        ("demi", 10, FontFamily::Name("demi".into())),
+        ("bold", 1, FontFamily::Name("bold".into())),
     ] {
         let mut fallback = fonts.families[&FontFamily::Proportional].clone();
         if let Some(bytes) = &file {
@@ -68,6 +68,16 @@ pub fn setup(ctx: &Context) {
             fallback.insert(0, name.into());
         }
         fonts.families.insert(family, fallback);
+    }
+    if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Menlo.ttc") {
+        fonts
+            .font_data
+            .insert("menlo".into(), Arc::new(FontData::from_owned(bytes)));
+        fonts
+            .families
+            .get_mut(&FontFamily::Monospace)
+            .unwrap()
+            .insert(0, "menlo".into());
     }
     ctx.set_fonts(fonts);
     ctx.set_theme(Theme::Dark);
@@ -112,6 +122,17 @@ pub fn txt(
     };
     p.text(pos2(x, y), a, s.to_string(), f, c)
 }
+pub fn numeric(
+    p: &Painter,
+    x: f32,
+    y: f32,
+    a: Align2,
+    s: impl ToString,
+    size: f32,
+    c: Color32,
+) -> Rect {
+    p.text(pos2(x, y), a, s.to_string(), FontId::monospace(size), c)
+}
 pub fn clipped(p: &Painter, x: f32, y: f32, width: f32, s: &str, size: f32, c: Color32) {
     let mut job = text::LayoutJob::simple_singleline(s.into(), face(size), c);
     job.wrap = text::TextWrapping::truncate_at_width(width.max(0.));
@@ -122,7 +143,14 @@ pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
 pub fn panel(p: &Painter, r: Rect) {
-    p.rect_filled(r, 11., palette(p.ctx()).panel);
+    let pal = palette(p.ctx());
+    p.rect(
+        r,
+        12.,
+        pal.panel,
+        Stroke::new(1_f32, pal.line),
+        StrokeKind::Inside,
+    );
 }
 pub fn hit(ui: &Ui, r: Rect, id: impl std::hash::Hash) -> Response {
     let response = ui

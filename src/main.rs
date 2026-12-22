@@ -146,10 +146,143 @@ impl Pulse {
         self.frozen = self.paused.then(|| self.history.clone());
     }
 
-    fn header(&mut self, ui: &Ui, r: Rect) {
-        let pal = palette(ui.ctx());
+    fn sidebar(&mut self, ui: &Ui, r: Rect) {
         let p = ui.painter();
+        let pal = palette(ui.ctx());
+        let x = r.left();
+        let y = r.top();
+        let right = r.right();
+        p.rect_filled(r, 0., pal.panel);
+        p.vline(right, r.y_range(), Stroke::new(1_f32, pal.line));
+        let logo = pos2(x + 33., y + 59.);
+        p.add(Shape::line(
+            [
+                (-14., 0.),
+                (-8., 0.),
+                (-4., -10.),
+                (1., 10.),
+                (6., -5.),
+                (9., 0.),
+                (14., 0.),
+            ]
+            .map(|(a, b)| logo + vec2(a, b))
+            .to_vec(),
+            Stroke::new(2.6_f32, pal.green),
+        ));
+        txt(p, x + 57., logo.y, LEFT, "Pulse", 24., pal.text);
+        let s = &self.data;
+        let mut next = None;
+        let height = ((r.height() - 229.) / 4.).clamp(94., 118.);
+        let mut top = y + 94.;
+        for (i, tab) in Tab::ALL.into_iter().enumerate() {
+            let home = tab == Tab::Home;
+            let h = if home { 44. } else { height - 4. };
+            let b = rect(x + 10., top, r.width() - 20., h);
+            top += h + 4.;
+            let response = hit(ui, b, ("tab", i));
+            if response.clicked() {
+                next = Some(tab);
+            }
+            let active = tab == self.tab;
+            let color = tab.color(pal);
+            if active || response.hovered() {
+                p.rect_filled(b, 9., if active { tint(color, 28) } else { pal.high });
+            }
+            response.on_hover_text(format!("{}    ⌘{}", tab.label(), i + 1));
+            let cy = b.top() + 22.;
+            tab.icon(
+                p,
+                pos2(x + 33., cy),
+                if home && !active { pal.soft } else { color },
+            );
+            txt(
+                p,
+                x + 51.,
+                cy,
+                LEFT,
+                tab.label(),
+                16.,
+                if active { color } else { pal.text },
+            );
+            if home || s.total == 0 {
+                continue;
+            }
+            let left = x + 24.;
+            let end = right - 24.;
+            let row_y = cy + (h - 26.) * 0.44;
+            match tab {
+                Tab::Cpu | Tab::Ram => {
+                    let cpu = tab == Tab::Cpu;
+                    let fraction = if cpu {
+                        s.cpu / 100.
+                    } else {
+                        s.used as f32 / s.total as f32
+                    };
+                    let value = if cpu { pct(s.cpu) } else { ram(s.used) };
+                    txt(p, left, row_y, LEFT, value, 24., pal.text);
+                    if !cpu && r.width() >= 220. {
+                        txt(
+                            p,
+                            end,
+                            row_y + 3.,
+                            RIGHT,
+                            pct(fraction * 100.),
+                            -14.,
+                            pal.soft,
+                        );
+                    }
+                    bar(
+                        p,
+                        rect(left, b.bottom() - 14., end - left, 5.),
+                        fraction,
+                        color,
+                    );
+                }
+                Tab::Disk | Tab::Net => {
+                    let rates = if tab == Tab::Disk {
+                        [("Read", s.read), ("Write", s.write)]
+                    } else {
+                        [("Download", s.download), ("Upload", s.upload)]
+                    };
+                    for (j, (name, value)) in rates.into_iter().enumerate() {
+                        let yy = row_y + (j as f32 - 0.5) * 24.;
+                        txt(p, left, yy, LEFT, name, -14., pal.soft);
+                        txt(p, end, yy, RIGHT, rate(value), 14., pal.text);
+                    }
+                }
+                Tab::Home => unreachable!(),
+            }
+        }
+        if let Some(tab) = next {
+            self.switch(tab);
+        }
+        if self.data.total > 0 {
+            let cy = r.bottom() - 56.;
+            p.rect_stroke(
+                rect(x + 24., cy - 8., 20., 14.),
+                2.,
+                Stroke::new(1.5_f32, pal.soft),
+                StrokeKind::Middle,
+            );
+            p.hline(x + 21. ..=x + 47., cy + 9., Stroke::new(1.6_f32, pal.soft));
+            clipped(
+                p,
+                x + 58.,
+                cy - 4.,
+                r.width() - 70.,
+                &self.data.chip,
+                14.,
+                pal.text,
+            );
+            txt(p, x + 58., cy + 15., LEFT, &self.data.os, -12., pal.dim);
+        }
+    }
+
+    fn header(&mut self, ui: &Ui, r: Rect) {
+        let p = ui.painter();
+        let pal = palette(ui.ctx());
         let cy = r.center().y;
+        let right = r.right();
         let drag = ui.interact(r, Id::new("titlebar"), Sense::click_and_drag());
         if drag.drag_started() {
             ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
@@ -159,59 +292,24 @@ impl Pulse {
                 !ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false)),
             ));
         }
-        p.rect_filled(r, 0., pal.panel);
-        let logo = pos2(r.left() + 100., cy);
-        p.rect_filled(
-            Rect::from_center_size(logo, Vec2::splat(32.)),
-            9.,
-            Color32::from_rgb(63, 230, 187),
-        );
-        p.add(Shape::line(
-            [
-                (-12., 1.),
-                (-7., 1.),
-                (-3., -9.),
-                (2., 9.),
-                (6., -2.),
-                (8., 1.),
-                (12., 1.),
-            ]
-            .map(|(x, y)| logo + vec2(x, y))
-            .to_vec(),
-            Stroke::new(2.4_f32, Color32::from_rgb(18, 46, 69)),
-        ));
-        txt(p, logo.x + 25., cy, LEFT, "Pulse", 22., pal.text);
-        let gap = ((r.width() - 952.) / 7.).clamp(0., 27.);
-        let mut x = r.left() + 214. + gap;
-        for (i, tab) in Tab::ALL.into_iter().enumerate() {
-            let w = [150., 80., 115., 100., 102.][i] + gap * 0.45;
-            let response = hit(ui, rect(x, r.top() + 7., w, r.height() - 7.), ("tab", i));
-            if response.clicked() {
-                self.switch(tab);
-            }
-            let on = self.tab == tab;
-            let c = if on {
-                tab.color(pal)
-            } else if response.hovered() {
-                pal.text
-            } else {
-                pal.soft
-            };
-            let left = x + 10. + gap * 0.225;
-            if on || response.hovered() {
-                p.rect_filled(
-                    rect(x, cy - 18., w - 5., 36.),
-                    18.,
-                    tint(c, if on { 26 } else { 12 }),
-                );
-            }
-            tab.icon(p, pos2(left + 9., cy), c);
-            txt(p, left + 26., cy, LEFT, tab.label(), 14., c);
-            x += w;
+        let title = txt(p, r.left(), cy, LEFT, self.tab.label(), 25., pal.text);
+        if self.data.total > 0 {
+            txt(
+                p,
+                title.right() + 18.,
+                cy + 2.,
+                LEFT,
+                format!(
+                    "{} processes   ·   Uptime {}",
+                    self.data.processes.len(),
+                    duration(self.data.uptime)
+                ),
+                -14.,
+                pal.soft,
+            );
         }
-        let right = r.right() - 24.;
-        let (status, c) = if self.error {
-            ("Error", pal.orange)
+        let (status, color) = if self.error {
+            ("Unavailable", pal.orange)
         } else if self.paused {
             ("Paused", pal.orange)
         } else if self.data.total == 0 {
@@ -219,10 +317,11 @@ impl Pulse {
         } else {
             ("Live", pal.green)
         };
-        let label = txt(p, right - 87., cy, RIGHT, status, 13., c);
+        let status_label = txt(p, right - 169., cy, RIGHT, status, 13., pal.soft);
+        p.circle_filled(pos2(status_label.left() - 10., cy), 3.7, color);
+        let b = rect(right - 146., cy - 16., 32., 32.);
         let dark = ui.ctx().theme() == Theme::Dark;
-        let button = rect(right - 73., cy - 16., 32., 32.);
-        let toggle = hit(ui, button, "theme").on_hover_text(if dark {
+        let toggle = hit(ui, b, "theme").on_hover_text(if dark {
             "Switch to light mode"
         } else {
             "Switch to dark mode"
@@ -233,22 +332,22 @@ impl Pulse {
             pal.panel
         };
         p.rect(
-            button,
-            9.,
+            b,
+            8.,
             fill,
             Stroke::new(1_f32, pal.line),
             StrokeKind::Inside,
         );
-        let center = button.center();
+        let center = b.center();
         if dark {
-            let stroke = Stroke::new(1.6_f32, pal.orange);
+            let stroke = Stroke::new(1.5_f32, pal.soft);
             p.circle_stroke(center, 4., stroke);
             for k in 0..8 {
                 let v = Vec2::angled(k as f32 * std::f32::consts::FRAC_PI_4);
-                p.line_segment([center + v * 6.8, center + v * 9.], stroke);
+                p.line_segment([center + v * 6.6, center + v * 8.6], stroke);
             }
         } else {
-            p.circle_filled(center, 8., pal.text);
+            p.circle_filled(center, 8., pal.soft);
             p.circle_filled(center + vec2(3.5, -3.5), 7.4, fill);
         }
         if toggle.clicked() {
@@ -261,8 +360,7 @@ impl Pulse {
             }
             ui.ctx().request_repaint();
         }
-        p.circle_filled(pos2(label.left() - 12., cy), 4., c);
-        let b = rect(right - 32., cy - 16., 32., 32.);
+        let b = rect(right - 104., cy - 16., 104., 32.);
         let response = hit(ui, b, "pause").on_hover_text(if self.paused {
             "Resume (Space)"
         } else {
@@ -270,7 +368,7 @@ impl Pulse {
         });
         p.rect(
             b,
-            9.,
+            8.,
             if response.hovered() {
                 pal.high
             } else {
@@ -279,7 +377,7 @@ impl Pulse {
             Stroke::new(1_f32, pal.line),
             StrokeKind::Inside,
         );
-        let mid = b.center();
+        let mid = pos2(b.left() + 21., cy);
         if self.paused {
             p.add(Shape::convex_polygon(
                 vec![
@@ -287,18 +385,27 @@ impl Pulse {
                     mid + vec2(6., 0.),
                     mid + vec2(-4., 6.),
                 ],
-                pal.text,
+                pal.green,
                 Stroke::NONE,
             ));
         } else {
             for d in [-3., 3.] {
                 p.rect_filled(
-                    Rect::from_center_size(mid + vec2(d, 0.), vec2(2.6, 12.)),
+                    Rect::from_center_size(mid + vec2(d, 0.), vec2(3., 12.)),
                     1.,
                     pal.text,
                 );
             }
         }
+        txt(
+            p,
+            b.left() + 36.,
+            cy,
+            LEFT,
+            if self.paused { "Resume" } else { "Pause" },
+            14.,
+            pal.text,
+        );
         if response.clicked() {
             self.toggle();
         }
@@ -359,11 +466,11 @@ impl Pulse {
             ui.new_child(UiBuilder::new().max_rect(rect(x, y + 94., w + 14., r.height() - 106.)));
         ScrollArea::vertical().id_salt("network").show_rows(
             &mut child,
-            43.,
+            38.,
             self.data.interfaces.len(),
             |ui, range| {
                 for i in range {
-                    let (_, r) = ui.allocate_space(vec2(w, 43.));
+                    let (_, r) = ui.allocate_space(vec2(w, 38.));
                     let p = ui.painter();
                     p.hline(x..=x + w, r.top(), Stroke::new(1_f32, pal.line));
                     let net = &self.data.interfaces[i];
@@ -383,13 +490,13 @@ impl Pulse {
                     .into_iter()
                     .enumerate()
                     {
-                        txt(
+                        numeric(
                             p,
                             x + w * cols[j + 1],
                             cy,
                             RIGHT,
                             val,
-                            14.,
+                            12.5,
                             [pal.orange, pal.purple, pal.text, pal.text][j],
                         );
                     }
@@ -448,13 +555,15 @@ impl Pulse {
             .frame(Frame::NONE.fill(pal.bg))
             .show(ctx, |ui| {
                 let r = ui.max_rect();
-                let x = r.left() + 24.;
-                let w = r.width() - 48.;
-                self.header(ui, r.with_max_y(r.top() + 68.));
+                let rail = (r.width() * 0.19).clamp(202., 232.);
+                let x = r.left() + rail + 22.;
+                let w = r.width() - rail - 44.;
+                self.sidebar(ui, r.with_max_x(r.left() + rail));
+                self.header(ui, rect(x, r.top(), w, 68.));
                 if self.data.total == 0 {
                     txt(
                         ui.painter(),
-                        r.center().x,
+                        x + w / 2.,
                         r.center().y,
                         MID,
                         if self.error {
@@ -467,59 +576,17 @@ impl Pulse {
                     );
                     return;
                 }
-                let y = r.top() + 80.;
-                let home = self.tab == Tab::Home;
-                let h = if home { 193. } else { 238. };
-                let area = rect(x, y, w, h);
+                let height = if self.tab == Tab::Home { 204. } else { 234. };
+                let area = rect(x, r.top() + 68., w, height);
                 let history = self.frozen.as_ref().unwrap_or(&self.history);
-                if home {
-                    if let Some(tab) = history.overview(ui, area, &self.data) {
-                        self.switch(tab);
-                        ctx.request_repaint();
-                    }
-                } else {
-                    history.detail(ui, area, self.tab, &self.data, &mut self.span);
-                }
-                let top = area.bottom() + 12.;
-                let body = rect(x, top, w, r.bottom() - top - 42.);
+                history.detail(ui, area, self.tab, &self.data, &mut self.span);
+                let top = area.bottom() + 16.;
+                let body = rect(x, top, w, r.bottom() - top - 20.);
                 if self.tab == Tab::Net {
                     self.network(ui, body);
                 } else {
                     self.table(ui, body);
                 }
-                let s = &self.data;
-                let sy = r.bottom() - 21.;
-                txt(
-                    ui.painter(),
-                    x,
-                    sy,
-                    LEFT,
-                    format!(
-                        "{}        {}        {} processes",
-                        s.chip,
-                        s.os,
-                        s.processes.len()
-                    ),
-                    -12.,
-                    pal.dim,
-                );
-                txt(
-                    ui.painter(),
-                    x + w,
-                    sy,
-                    RIGHT,
-                    format!(
-                        "Uptime  {}        {}",
-                        duration(s.uptime),
-                        if self.paused {
-                            "Display paused"
-                        } else {
-                            "Sampling every second"
-                        }
-                    ),
-                    -12.,
-                    pal.dim,
-                );
             });
         self.inspector(ctx);
     }
@@ -589,6 +656,42 @@ mod tests {
         sample(&mut app, 25.);
         assert_eq!(app.data.cpu, 25.);
         assert!(app.frozen.is_none());
+    }
+
+    #[test]
+    fn overview_has_two_history_lines_and_each_detail_has_one() {
+        let ctx = Context::default();
+        setup(&ctx);
+        let (_tx, rx) = mpsc::channel();
+        let mut app = Pulse::with_receiver(rx);
+        app.data.total = 8 << 30;
+        let start = Instant::now();
+        for second in 0..17 {
+            app.history
+                .push(start + Duration::from_secs(second), &app.data);
+        }
+        for theme in [Theme::Light, Theme::Dark] {
+            ctx.set_theme(theme);
+            for tab in Tab::ALL {
+                app.switch(tab);
+                let input = RawInput {
+                    screen_rect: Some(rect(0., 0., 970., 625.)),
+                    ..Default::default()
+                };
+                let out = ctx.run(input, |ctx| app.render(ctx));
+                let lines = out
+                    .shapes
+                    .iter()
+                    .filter(|s| matches!(&s.shape, Shape::Path(path) if path.points.len() == 17))
+                    .count();
+                assert_eq!(
+                    lines,
+                    if tab == Tab::Home { 2 } else { 1 },
+                    "{}",
+                    tab.label()
+                );
+            }
+        }
     }
 
     #[test]
@@ -670,31 +773,31 @@ mod tests {
         frame(&mut app, vec![]);
         frame(&mut app, vec![]);
         assert_eq!(ctx.theme(), Theme::Dark);
-        click(&mut app, 1109., 34.);
+        click(&mut app, 1038., 34.);
         assert_eq!(ctx.theme(), Theme::Light);
-        click(&mut app, 1109., 34.);
+        click(&mut app, 1038., 34.);
         assert_eq!(ctx.theme(), Theme::Dark);
         assert_eq!(app.list.rows.len(), 2);
-        click(&mut app, 130., 405.);
+        click(&mut app, 348., 396.);
         assert_eq!(app.list.rows.len(), 4);
-        click(&mut app, 135., 448.);
+        click(&mut app, 348., 440.);
         assert_eq!(app.selected.as_ref().unwrap().pid, 20);
         app.selected = None;
         frame(&mut app, vec![]);
         frame(&mut app, vec![]);
-        click(&mut app, 696., 368.);
+        click(&mut app, 796., 359.);
         assert_eq!(app.list.rows[0].proc.pid, 32);
-        click(&mut app, 1149., 34.);
+        click(&mut app, 1116., 34.);
         assert!(app.paused);
         tx.send((Instant::now(), Sample { cpu: 77., ..sample }))
             .unwrap();
         frame(&mut app, vec![]);
         assert_eq!(app.data.cpu, 0.);
-        click(&mut app, 130., 219.);
+        click(&mut app, 110., 295.);
         assert!(app.tab == Tab::Ram);
-        click(&mut app, 450., 34.);
+        click(&mut app, 110., 175.);
         assert!(app.tab == Tab::Cpu);
-        click(&mut app, 1040., 374.);
+        click(&mut app, 1023., 346.);
         frame(&mut app, vec![Event::Text("beta".into())]);
         assert_eq!(app.list.rows.len(), 1);
         assert_eq!(app.list.rows[0].proc.name, "beta");
