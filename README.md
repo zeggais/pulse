@@ -17,7 +17,7 @@ open Pulse.app
 
 ## Investigate a spike
 
-1. Open **Overview** and hover over the graph to compare CPU and memory at the same instant. Click a resource to see its history over 1, 5, or 15 minutes.
+1. In **Overview**, hover over the chart above the process table to compare CPU and memory at the same instant. Select a resource to see its history over 1, 5, or 15 minutes. Hover over the curve for an exact reading. For **Disk**, choose **Read** or **Write**. For **Network**, choose **Download** or **Upload**.
 2. Press **Space** to freeze the display while you inspect the table. Pulse keeps collecting samples in the background. Press **Space** again to resume.
 3. Click a column heading to sort. In **By app**, expand a row to see its helpers. The number in parentheses counts matching processes. Choose **By process** for a flat list.
 4. Click a process to see its PID, parent, user, elapsed time, and executable path. **Copy path** copies the executable location when macOS makes it available.
@@ -28,7 +28,7 @@ Press **⌘F** to search by name, PID, path, or user. The filter applies before 
 
 | View | Shortcut | What the numbers mean |
 | --- | --- | --- |
-| Overview | ⌘1 | The graph shows the last minute of CPU and memory use as percentages of total capacity. |
+| Overview | ⌘1 | CPU and memory share a 0–100% scale. Each percentage shows the fraction of total capacity in use. |
 | CPU | ⌘2 | In the table, 100% means one full logical core. On an eight-core Mac, a process at 200% uses a quarter of total CPU capacity. The bar shows that quarter. |
 | Memory | ⌘3 | Pulse shows each process's physical memory footprint in binary units (KiB, MiB, GiB). Group totals can mix footprint and resident memory, so they may differ from system memory use. |
 | Disk | ⌘4 | Read and write rates sum the processes macOS lets Pulse measure. Free space refers to the Mac's Data volume. |
