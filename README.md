@@ -1,35 +1,55 @@
 # Pulse
 
-Moniteur d’activité pour macOS, écrit en Rust. Double-clique sur Pulse.app dans le Finder ou lance `open ~/monitor/Pulse.app`.
+[![Tests](https://github.com/zeggais/pulse/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/zeggais/pulse/actions/workflows/tests.yml)
 
-Pulse démarre en mode sombre au premier lancement. Clique sur le soleil ou la lune à côté du bouton de pause pour changer de thème. Pulse mémorise ce choix sur ton Mac.
+Pulse is a macOS activity monitor written in Rust. It samples CPU, memory, disk, and network activity once a second. You can see how much an app uses across all its helper processes, then expand the group to find the process behind a spike.
 
-## Identifier un processus
+## Build and run
 
-1. Choisis CPU ou Mémoire pour afficher les applications les plus gourmandes en premier. Clique sur un en-tête pour changer le tri.
-2. Appuie sur Espace pour figer l’affichage. La collecte continue pendant la pause.
-3. Déplie une application avec le chevron. Le nombre entre parenthèses indique combien de processus elle regroupe. Les programmes hors application sont regroupés par chemin d’exécutable ou, à défaut, par nom.
-4. Clique sur un processus pour retrouver son PID, son parent, son compte, sa durée et son chemin. Tu peux copier ce chemin.
-
-Utilise ⌘F pour filtrer les processus par nom, PID, chemin ou utilisateur. Les totaux des groupes portent alors sur les seuls résultats du filtre. Les graphes conservent les mesures du Mac. Échap ferme la fiche ou efface la recherche. Les raccourcis ⌘1 à ⌘5 changent d’onglet.
-
-## Lire les chiffres
-
-- Pulse prend une mesure par seconde et conserve jusqu’à 15 minutes en mémoire. Survole une courbe détaillée pour lire une mesure. La durée affichée augmente avec l’historique disponible.
-- Le CPU global représente l’ensemble des cœurs. Dans le tableau, 100 % représente un cœur. Une application qui en utilise plusieurs peut dépasser 100 %.
-- La mémoire est exprimée en unités binaires (Mio, Gio). Pulse lit l’empreinte physique des processus accessibles. Pour les processus protégés, il utilise le CPU moyen et la mémoire résidente (RSS) fournis par `ps`. Les valeurs des groupes peuvent combiner les deux méthodes. Leur somme peut différer de la RAM utilisée par le système.
-- Un tiret indique une valeur indisponible ou un PID de groupe. Les débits disque additionnent les processus accessibles. L’espace libre correspond au volume de données du Mac.
-- Le total réseau additionne les interfaces dont le nom commence par `en` ou `pdp_ip`. Les tunnels figurent dans le détail pour éviter de compter deux fois le trafic VPN.
-
-## Recompiler
-
-Ferme Pulse avant de remplacer l’application. Depuis ce dossier, lance `./build.sh`. Le script utilise la chaîne Rust locale de `.tools` si elle est présente, sinon le Cargo du PATH. Il reconstruit le paquet et le signe localement.
-
-Pour lancer les tests dans ce dossier avec la chaîne locale, utilise les commandes suivantes.
+On macOS, install the Xcode Command Line Tools (`xcode-select --install`) and a current stable [Rust toolchain](https://rustup.rs/). Use a GitHub account with access to this repository.
 
 ```sh
-export CARGO_HOME="$PWD/.tools/cargo" RUSTUP_HOME="$PWD/.tools/rustup"
-export PATH="$CARGO_HOME/bin:$PATH"
-cargo test --release --locked
-cargo clippy --release --all-targets --locked -- -D warnings
+git clone https://github.com/zeggais/pulse.git
+cd pulse
+./build.sh
+open Pulse.app
 ```
+
+[build.sh](build.sh) compiles the release binary with the dependencies in `Cargo.lock`, bundles the icon and executable into `Pulse.app`, and signs the app locally. Quit Pulse before rebuilding. To run directly from source during development, use `cargo run --locked`.
+
+## Investigate a spike
+
+1. Open **Overview** and hover over the graph to compare CPU and memory at the same instant. Click a resource to see its history over 1, 5, or 15 minutes.
+2. Press **Space** to freeze the display while you inspect the table. Pulse keeps collecting samples in the background. Press **Space** again to resume.
+3. Click a column heading to sort. In **By app**, expand a row to see its helpers. The number in parentheses counts matching processes. Choose **By process** for a flat list.
+4. Click a process to see its PID, parent, user, elapsed time, and executable path. **Copy path** copies the executable location when macOS makes it available.
+
+Press **⌘F** to search by name, PID, path, or user. The filter applies before grouping, so group totals reflect only matching processes. Charts still show the whole Mac. From **Network**, search takes you back to **Overview**. **Esc** closes the process details first, then clears the search.
+
+## Read the measurements
+
+| View | Shortcut | What the numbers mean |
+| --- | --- | --- |
+| Overview | ⌘1 | The graph shows the last minute of CPU and memory use as percentages of total capacity. |
+| CPU | ⌘2 | In the table, 100% means one full logical core. On an eight-core Mac, a process at 200% uses a quarter of total CPU capacity. The bar shows that quarter. |
+| Memory | ⌘3 | Pulse shows each process's physical memory footprint in binary units (KiB, MiB, GiB). Group totals can mix footprint and resident memory, so they may differ from system memory use. |
+| Disk | ⌘4 | Read and write rates sum the processes macOS lets Pulse measure. Free space refers to the Mac's Data volume. |
+| Network | ⌘5 | The chart sums interfaces whose names start with `en` or `pdp_ip`. The table lists VPN tunnels separately to avoid counting the same traffic twice. |
+
+Disk and network use decimal units (kB, MB, GB). **RSS** means macOS restricted access to a process and Pulse used `ps` for resident memory and average CPU usage. A dash in a rate column means the measurement is unavailable. An idle process with a measured rate shows `0 B/s`.
+
+Pulse keeps up to 15 minutes of history in memory. Quitting clears the history. The sun and moon button switches between light and dark mode. Pulse saves that choice in `~/Library/Application Support/local.monitor.pulse/theme`.
+
+## Run the tests
+
+Run these commands on macOS from the repository root.
+
+```sh
+cargo test --locked
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+The suite checks process grouping and search, chart history, unit conversions, keyboard and mouse controls, and the fallback for restricted processes. A live test takes two samples and checks the test process itself.
+
+The [Tests workflow](.github/workflows/tests.yml) runs `cargo test --locked` on macOS for each commit in a branch push. When you push several commits together, each gets its own job in the [same workflow run](https://github.com/zeggais/pulse/actions/workflows/tests.yml).
