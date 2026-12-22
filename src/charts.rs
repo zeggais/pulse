@@ -110,7 +110,7 @@ impl History {
                 );
                 let x = r.left() + r.width() * k as f32 / 2.;
                 let label = if k == 2 {
-                    "Maintenant".into()
+                    "Now".into()
                 } else {
                     format!("−{}", duration(seconds as u64 * (2 - k) / 2))
                 };
@@ -191,13 +191,13 @@ impl History {
             (
                 Tab::Cpu,
                 pct(s.cpu),
-                format!("{} cœurs logiques", s.cores.len()),
+                format!("{} logical cores", s.cores.len()),
                 mint,
             ),
             (
                 Tab::Ram,
                 pct(mem),
-                format!("{} sur {}", ram(s.used), ram(s.total)),
+                format!("{} of {}", ram(s.used), ram(s.total)),
                 rose,
             ),
         ]
@@ -230,7 +230,7 @@ impl History {
                 graph.right() + 11.,
                 at,
                 LEFT,
-                format!("{} %", 25 * i),
+                format!("{}%", 25 * i),
                 11.,
                 pale,
             );
@@ -282,7 +282,7 @@ impl History {
                 graph.right(),
                 graph.bottom() + 18.,
                 RIGHT,
-                "Maintenant",
+                "Now",
                 11.5,
                 pale,
             );
@@ -331,8 +331,8 @@ impl History {
             Stroke::new(1_f32, pal.line),
         );
         for (i, (tab, a, b, first, second)) in [
-            (Tab::Disk, "Lecture", "Écriture", s.read, s.write),
-            (Tab::Net, "Réception", "Envoi", s.download, s.upload),
+            (Tab::Disk, "Read", "Write", s.read, s.write),
+            (Tab::Net, "Download", "Upload", s.download, s.upload),
         ]
         .into_iter()
         .enumerate()
@@ -386,12 +386,12 @@ impl History {
             Tab::Cpu => (format!("CPU   {}", pct(s.cpu)), None),
             Tab::Ram => (format!("RAM   {}", ram(s.used)), None),
             Tab::Disk => (
-                format!("Lecture   {}", rate(s.read)),
-                Some(format!("Écriture   {}", rate(s.write))),
+                format!("Read   {}", rate(s.read)),
+                Some(format!("Write   {}", rate(s.write))),
             ),
             Tab::Net => (
-                format!("Réception   {}", rate(s.download)),
-                Some(format!("Envoi   {}", rate(s.upload))),
+                format!("Download   {}", rate(s.download)),
+                Some(format!("Upload   {}", rate(s.upload))),
             ),
             _ => unreachable!(),
         };
@@ -437,13 +437,13 @@ impl History {
         };
         match tab {
             Tab::Cpu => {
-                txt(p, left, y + 28., LEFT, "Activité par cœur", 15., pal.text);
+                txt(p, left, y + 28., LEFT, "Usage by core", 15., pal.text);
                 txt(
                     p,
                     right,
                     y + 28.,
                     RIGHT,
-                    format!("{} cœurs", s.cores.len()),
+                    format!("{} cores", s.cores.len()),
                     -12.,
                     pal.soft,
                 );
@@ -460,41 +460,41 @@ impl History {
                         *load / 100.,
                         pal.green,
                     );
-                    txt(p, x + bw, y, RIGHT, format!("{load:.0} %"), 11.5, pal.soft);
+                    txt(p, x + bw, y, RIGHT, format!("{load:.0}%"), 11.5, pal.soft);
                 }
             }
             Tab::Ram => {
-                stat(31., "RAM utilisée", ram(s.used));
+                stat(31., "RAM used", ram(s.used));
                 bar(
                     p,
                     rect(left, y + 53., width, 7.),
                     s.used as f32 / s.total.max(1) as f32,
                     c,
                 );
-                stat(87., "Disponible", ram(s.total.saturating_sub(s.used)));
-                stat(119., "Capacité", ram(s.total));
+                stat(87., "Available", ram(s.total.saturating_sub(s.used)));
+                stat(119., "Total RAM", ram(s.total));
                 p.hline(left..=right, y + 145., Stroke::new(1_f32, pal.line));
-                stat(171., "Swap utilisé", ram(s.swap_used));
-                stat(203., "Swap alloué", ram(s.swap_total));
+                stat(171., "Swap used", ram(s.swap_used));
+                stat(203., "Swap allocated", ram(s.swap_total));
             }
             Tab::Disk => {
                 let used = s.disk_total.saturating_sub(s.disk_free);
-                stat(31., "Espace occupé", bytes(used));
+                stat(31., "Space used", bytes(used));
                 bar(
                     p,
                     rect(left, y + 53., width, 7.),
                     used as f32 / s.disk_total.max(1) as f32,
                     c,
                 );
-                stat(87., "Disponible", bytes(s.disk_free));
-                stat(119., "Capacité", bytes(s.disk_total));
+                stat(87., "Available", bytes(s.disk_free));
+                stat(119., "Capacity", bytes(s.disk_total));
                 p.hline(left..=right, y + 145., Stroke::new(1_f32, pal.line));
                 txt(
                     p,
                     left,
                     y + 172.,
                     LEFT,
-                    "Volume de données du Mac",
+                    "Space on the macOS Data volume",
                     -13.,
                     pal.soft,
                 );
@@ -503,22 +503,22 @@ impl History {
                     left,
                     y + 202.,
                     LEFT,
-                    "Débits des processus accessibles",
+                    "Rates cover accessible processes only.",
                     -13.,
                     pal.soft,
                 );
             }
             Tab::Net => {
-                txt(p, left, y + 30., LEFT, "Trafic réseau", 15., pal.text);
-                stat(70., "Réception", rate(s.download));
-                stat(101., "Envoi", rate(s.upload));
+                txt(p, left, y + 30., LEFT, "Network traffic", 15., pal.text);
+                stat(70., "Download", rate(s.download));
+                stat(101., "Upload", rate(s.upload));
                 p.hline(left..=right, y + 129., Stroke::new(1_f32, pal.line));
                 txt(
                     p,
                     left,
                     y + 159.,
                     LEFT,
-                    "Total des interfaces en* et pdp_ip*",
+                    "Totals include only en* and pdp_ip*.",
                     -13.,
                     pal.soft,
                 );
@@ -527,7 +527,7 @@ impl History {
                     left,
                     y + 190.,
                     LEFT,
-                    "Les tunnels VPN sont listés à part.",
+                    "VPN tunnels appear separately.",
                     -13.,
                     pal.soft,
                 );
@@ -540,6 +540,19 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_evicts_expired_samples_after_a_gap() {
+        let start = Instant::now();
+        let mut history = History::default();
+        for seconds in [0, 1, 2, 902] {
+            history.push(start + Duration::from_secs(seconds), &Sample::default());
+        }
+        assert_eq!(history.0.len(), 2);
+        assert_eq!(history.0[0].0, start + Duration::from_secs(2));
+        assert_eq!(history.0[1].0, start + Duration::from_secs(902));
+    }
+
     #[test]
     fn chart_includes_boundary_but_excludes_older_fractions() {
         for span in [60, 300, 900] {

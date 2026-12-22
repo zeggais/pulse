@@ -156,14 +156,14 @@ pub fn number(x: f64) -> String {
     if x >= 100. {
         format!("{x:.0}")
     } else {
-        format!("{x:.1}").replace('.', ",")
+        format!("{x:.1}")
     }
 }
 pub fn pct(x: f32) -> String {
-    format!("{} %", number(x as f64))
+    format!("{}%", number(x as f64))
 }
 pub fn amount(mut x: f64) -> (String, &'static str) {
-    let units = ["o", "ko", "Mo", "Go", "To", "Po"];
+    let units = ["B", "kB", "MB", "GB", "TB", "PB"];
     let mut i = 0;
     while x >= 1000. && i < units.len() - 1 {
         x /= 1000.;
@@ -181,7 +181,7 @@ pub fn rate(x: f64) -> String {
 }
 pub fn duration(s: u64) -> String {
     if s >= 86400 {
-        format!("{} j {} h", s / 86400, s % 86400 / 3600)
+        format!("{} d {} h", s / 86400, s % 86400 / 3600)
     } else if s >= 3600 {
         format!("{} h {:02} min", s / 3600, s % 3600 / 60)
     } else if s >= 60 {
@@ -203,11 +203,11 @@ impl Tab {
     pub const ALL: [Tab; 5] = [Self::Home, Self::Cpu, Self::Ram, Self::Disk, Self::Net];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Home => "Vue d’ensemble",
+            Self::Home => "Overview",
             Self::Cpu => "CPU",
-            Self::Ram => "Mémoire",
-            Self::Disk => "Disque",
-            Self::Net => "Réseau",
+            Self::Ram => "Memory",
+            Self::Disk => "Disk",
+            Self::Net => "Network",
         }
     }
     pub fn color(self, pal: &Palette) -> Color32 {
@@ -285,24 +285,54 @@ impl Tab {
 
 pub fn ram(x: u64) -> String {
     if x == 0 {
-        "0 o".into()
+        "0 B".into()
     } else if x >= 1 << 30 {
-        format!("{} Gio", number(x as f64 / 1073741824.))
+        format!("{} GiB", number(x as f64 / 1073741824.))
     } else if x >= 1 << 20 {
-        format!("{} Mio", number(x as f64 / 1048576.))
+        format!("{} MiB", number(x as f64 / 1048576.))
     } else {
-        format!("{} Kio", x.div_ceil(1024))
+        format!("{} KiB", x.div_ceil(1024))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn units() {
-        assert_eq!(rate(0.), "0 o/s");
-        assert_eq!(rate(2350.), "2,4 ko/s");
-        assert_eq!(bytes(3_000_000_000), "3,0 Go");
+    fn disk_and_network_use_decimal_units() {
+        assert_eq!(rate(0.), "0 B/s");
+        assert_eq!(rate(999.), "999 B/s");
+        assert_eq!(rate(1_000.), "1.0 kB/s");
+        assert_eq!(rate(2_350.), "2.4 kB/s");
+        assert_eq!(bytes(3_000_000_000), "3.0 GB");
+        assert_eq!(bytes(1_000_000_000_000), "1.0 TB");
+    }
+
+    #[test]
+    fn memory_uses_binary_units_and_rounds_small_allocations_up() {
+        assert_eq!(ram(0), "0 B");
+        assert_eq!(ram(1), "1 KiB");
+        assert_eq!(ram(1024), "1 KiB");
+        assert_eq!(ram(1025), "2 KiB");
+        assert_eq!(ram(1 << 20), "1.0 MiB");
+        assert_eq!(ram(3 << 29), "1.5 GiB");
+    }
+
+    #[test]
+    fn cpu_percentages_allow_multiple_cores() {
+        assert_eq!(pct(12.5), "12.5%");
+        assert_eq!(pct(100.), "100%");
+        assert_eq!(pct(245.8), "246%");
+    }
+
+    #[test]
+    fn duration_rolls_over_at_minutes_hours_and_days() {
+        assert_eq!(duration(59), "59 s");
+        assert_eq!(duration(60), "1 min 00 s");
+        assert_eq!(duration(3599), "59 min 59 s");
+        assert_eq!(duration(3600), "1 h 00 min");
         assert_eq!(duration(7490), "2 h 04 min");
+        assert_eq!(duration(86400), "1 d 0 h");
     }
 }

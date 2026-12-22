@@ -211,21 +211,21 @@ impl Pulse {
         }
         let right = r.right() - 24.;
         let (status, c) = if self.error {
-            ("Erreur", pal.orange)
+            ("Error", pal.orange)
         } else if self.paused {
-            ("En pause", pal.orange)
+            ("Paused", pal.orange)
         } else if self.data.total == 0 {
-            ("Mesure…", pal.dim)
+            ("Sampling…", pal.dim)
         } else {
-            ("En direct", pal.green)
+            ("Live", pal.green)
         };
         let label = txt(p, right - 87., cy, RIGHT, status, 13., c);
         let dark = ui.ctx().theme() == Theme::Dark;
         let button = rect(right - 73., cy - 16., 32., 32.);
         let toggle = hit(ui, button, "theme").on_hover_text(if dark {
-            "Passer en mode clair"
+            "Switch to light mode"
         } else {
-            "Passer en mode sombre"
+            "Switch to dark mode"
         });
         let fill = if toggle.hovered() {
             pal.high
@@ -257,16 +257,16 @@ impl Pulse {
             if let Some(path) = &self.theme_file
                 && let Err(error) = save_theme(path, theme)
             {
-                eprintln!("Impossible de mémoriser le thème de Pulse, {error}");
+                eprintln!("Could not save the Pulse theme: {error}");
             }
             ui.ctx().request_repaint();
         }
         p.circle_filled(pos2(label.left() - 12., cy), 4., c);
         let b = rect(right - 32., cy - 16., 32., 32.);
         let response = hit(ui, b, "pause").on_hover_text(if self.paused {
-            "Reprendre (espace)"
+            "Resume (Space)"
         } else {
-            "Figer les mesures (espace)"
+            "Pause display (Space)"
         });
         p.rect(
             b,
@@ -311,13 +311,13 @@ impl Pulse {
         let x = r.left() + 21.;
         let y = r.top();
         let w = r.width() - 42.;
-        txt(p, x, y + 29., LEFT, "Interfaces réseau", 18., pal.text);
+        txt(p, x, y + 29., LEFT, "Network interfaces", 18., pal.text);
         txt(
             p,
             x + w,
             y + 29.,
             RIGHT,
-            "Compteurs cumulés par interface",
+            "Rates and totals by interface",
             -12.5,
             pal.soft,
         );
@@ -325,10 +325,10 @@ impl Pulse {
         let cols = [0., 0.38, 0.57, 0.78, 1.];
         for (i, label) in [
             "Interface",
-            "Réception",
-            "Envoi",
-            "Données reçues",
-            "Données envoyées",
+            "Download",
+            "Upload",
+            "Total received",
+            "Total sent",
         ]
         .iter()
         .enumerate()
@@ -349,7 +349,7 @@ impl Pulse {
                 r.center().x,
                 r.center().y,
                 MID,
-                "Aucune interface active",
+                "No active interfaces",
                 15.,
                 pal.soft,
             );
@@ -458,9 +458,9 @@ impl Pulse {
                         r.center().y,
                         MID,
                         if self.error {
-                            "Mesures indisponibles"
+                            "System metrics unavailable"
                         } else {
-                            "Lecture des compteurs du Mac…"
+                            "Reading system metrics…"
                         },
                         16.,
                         pal.soft,
@@ -495,7 +495,7 @@ impl Pulse {
                     sy,
                     LEFT,
                     format!(
-                        "{}        {}        {} processus",
+                        "{}        {}        {} processes",
                         s.chip,
                         s.os,
                         s.processes.len()
@@ -509,12 +509,12 @@ impl Pulse {
                     sy,
                     RIGHT,
                     format!(
-                        "Démarré il y a {}        {}",
+                        "Uptime  {}        {}",
                         duration(s.uptime),
                         if self.paused {
-                            "Affichage en pause"
+                            "Display paused"
                         } else {
-                            "Mesure chaque seconde"
+                            "Sampling every second"
                         }
                     ),
                     -12.,
@@ -528,6 +528,69 @@ impl Pulse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_shortcut_leaves_network_and_escape_closes_details_before_clearing_search() {
+        let ctx = Context::default();
+        let (_tx, rx) = mpsc::channel();
+        let mut app = Pulse::with_receiver(rx);
+        app.list.query = "helper".into();
+        let press = |app: &mut Pulse, key, modifiers| {
+            let input = RawInput {
+                events: vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.keys(ctx));
+        };
+        press(&mut app, Key::Num5, Modifiers::COMMAND);
+        assert!(app.tab == Tab::Net);
+        press(&mut app, Key::F, Modifiers::COMMAND);
+        assert!(app.tab == Tab::Home && app.focus_requested);
+        app.selected = Some(Proc::default());
+        press(&mut app, Key::Escape, Modifiers::NONE);
+        assert!(app.selected.is_none());
+        assert_eq!(app.list.query, "helper");
+        press(&mut app, Key::Escape, Modifiers::NONE);
+        assert!(app.list.query.is_empty());
+    }
+
+    #[test]
+    fn pause_ignores_startup_and_resumes_with_the_next_sample() {
+        let ctx = Context::default();
+        setup(&ctx);
+        let (tx, rx) = mpsc::channel();
+        let mut app = Pulse::with_receiver(rx);
+        let sample = |app: &mut Pulse, cpu| {
+            tx.send((
+                Instant::now(),
+                Sample {
+                    total: 1024,
+                    cpu,
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+            let _ = ctx.run(RawInput::default(), |ctx| app.render(ctx));
+        };
+        app.toggle();
+        assert!(!app.paused);
+        sample(&mut app, 15.);
+        app.toggle();
+        sample(&mut app, 60.);
+        assert_eq!(app.data.cpu, 15.);
+        assert!(app.frozen.is_some());
+        app.toggle();
+        sample(&mut app, 25.);
+        assert_eq!(app.data.cpu, 25.);
+        assert!(app.frozen.is_none());
+    }
+
     #[test]
     fn remembers_theme() {
         let path = std::env::temp_dir().join(format!("pulse-theme-{}", std::process::id()));

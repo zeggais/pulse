@@ -18,13 +18,13 @@ pub enum Sort {
 impl Sort {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Name => "Nom",
+            Self::Name => "Name",
             Self::Pid => "PID",
             Self::Cpu => "CPU",
-            Self::Ram => "Mémoire",
-            Self::Read => "Lecture",
-            Self::Write => "Écriture",
-            Self::User => "Utilisateur",
+            Self::Ram => "Memory",
+            Self::Read => "Read",
+            Self::Write => "Write",
+            Self::User => "User",
         }
     }
 }
@@ -122,7 +122,7 @@ impl List {
                 proc.measured |= p.measured;
                 proc.rss &= p.rss;
                 if proc.user != p.user {
-                    proc.user = "Plusieurs".into();
+                    proc.user = "Multiple".into();
                 }
                 proc.pid = proc.pid.min(p.pid);
             }
@@ -156,6 +156,61 @@ impl List {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_sort_breaks_ties_by_pid_in_both_directions() {
+        let data = Sample {
+            processes: [(8, 200), (3, 100), (5, 200)]
+                .map(|(pid, ram)| Proc {
+                    pid,
+                    ram,
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        };
+        let mut list = List {
+            grouped: false,
+            sort: Sort::Ram,
+            ..Default::default()
+        };
+        for (ascending, expected) in [(false, [5, 8, 3]), (true, [3, 5, 8])] {
+            list.ascending = ascending;
+            list.refresh(&data);
+            let pids: Vec<_> = list.rows.iter().map(|row| row.proc.pid).collect();
+            assert_eq!(pids, expected);
+        }
+    }
+
+    #[test]
+    fn user_filter_recomputes_group_totals_before_expansion() {
+        let mut data = Sample::default();
+        for (pid, user, read) in [(1, "Alice", 10.), (2, "Bob", 50.), (3, "Alice", 20.)] {
+            data.processes.push(Proc {
+                pid,
+                user: user.into(),
+                path: "/bin/tool".into(),
+                read,
+                ..Default::default()
+            });
+        }
+        let mut list = List::default();
+        list.refresh(&data);
+        assert_eq!(list.rows[0].proc.user, "Multiple");
+        assert_eq!(list.rows[0].proc.read, 80.);
+
+        list.expanded.insert("/bin/tool".into());
+        list.query = "  ALICE ".into();
+        list.refresh(&data);
+        assert_eq!(list.count, 1);
+        assert_eq!(list.rows.len(), 3);
+        let group = &list.rows[0];
+        assert_eq!(group.children, 2);
+        assert_eq!(group.proc.user, "Alice");
+        assert_eq!(group.proc.read, 30.);
+        assert!(list.rows[1..].iter().all(|r| r.child && r.proc.pid != 2));
+    }
+
     #[test]
     fn nested_apps_and_filtering() {
         let mut list = List::default();

@@ -67,9 +67,9 @@ impl Pulse {
             y + 34.,
             LEFT,
             if self.list.grouped {
-                "Applications et services"
+                "Apps and services"
             } else {
-                "Processus"
+                "Processes"
             },
             19.,
             pal.text,
@@ -78,7 +78,7 @@ impl Pulse {
         txt(&p, end + 10., y + 35., LEFT, self.list.count, 14., pal.dim);
         let bx = right - 493.;
         p.rect_filled(rect(bx, y + 16., 219., 36.), 9., pal.bg);
-        for (i, name) in ["Par application", "Par processus"].iter().enumerate() {
+        for (i, name) in ["By app", "By process"].iter().enumerate() {
             let b = rect(bx + 3. + i as f32 * 107., y + 19., 106., 30.);
             let res = hit(ui, b, ("mode", i));
             if res.clicked() {
@@ -126,7 +126,7 @@ impl Pulse {
                 .frame(false)
                 .vertical_align(Align::Center)
                 .font(FontId::proportional(13.))
-                .hint_text(RichText::new("Nom, PID ou utilisateur").color(pal.dim))
+                .hint_text(RichText::new("Name, PID, path, or user").color(pal.dim))
                 .desired_width(193.),
         );
         if self.focus_requested {
@@ -208,12 +208,16 @@ impl Pulse {
                 reset = true;
             }
             res.on_hover_text(match sort {
-                Sort::Cpu=>"100 % correspond à un cœur. La barre représente la part de tous les cœurs.",
-                Sort::Ram=>"Empreinte mémoire. RSS indique la mémoire résidente quand l’empreinte est inaccessible.",
-                Sort::Pid=>"Identifiant du processus. Dépliez un groupe pour voir ses PID.",
-                Sort::Name=>"Cliquez sur un groupe pour le déplier ou sur un processus pour l’inspecter.",
-                Sort::User=>"Compte qui exécute le processus.",
-                _=>"Débit disque mesuré pour les processus accessibles.",
+                Sort::Cpu => {
+                    "100% means one full core. The bar shows the share of total CPU capacity."
+                }
+                Sort::Ram => {
+                    "Memory footprint. RSS shows resident memory when the footprint is unavailable."
+                }
+                Sort::Pid => "Process ID. Expand a group to see individual PIDs.",
+                Sort::Name => "Click a group to expand it or a process to inspect it.",
+                Sort::User => "Account running the process.",
+                _ => "Disk throughput for processes that macOS allows Pulse to measure.",
             });
         }
         if reset {
@@ -227,9 +231,9 @@ impl Pulse {
                 body.center().y,
                 MID,
                 if self.data.processes.is_empty() {
-                    "Lecture des processus…"
+                    "Loading processes…"
                 } else {
-                    "Aucun résultat pour cette recherche"
+                    "No matching processes"
                 },
                 15.,
                 pal.soft,
@@ -355,7 +359,7 @@ impl Pulse {
                     cy,
                     right - at(6),
                     if self.user == proc.user {
-                        "Moi"
+                        "Me"
                     } else {
                         &proc.user
                     },
@@ -381,8 +385,8 @@ impl Pulse {
                 }
                 if group {
                     res.on_hover_text(format!(
-                        "{title} · Cliquer pour {}",
-                        if open { "replier" } else { "déplier" }
+                        "{title} · Click to {}",
+                        if open { "collapse" } else { "expand" }
                     ));
                 } else {
                     res.on_hover_text(format!("{}  ·  PID {}\n{}", proc.name, proc.pid, proc.path));
@@ -409,32 +413,32 @@ impl Pulse {
         }
         let proc = &*old;
         let mut open = true;
-        Window::new("Détails du processus").id(Id::new("inspector")).resizable(false).collapsible(false).open(&mut open)
+        Window::new("Process details").id(Id::new("inspector")).resizable(false).collapsible(false).open(&mut open)
             .default_width(430.).anchor(Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
             ui.set_width(430.);
             ui.add_space(12.);
             ui.label(RichText::new(&proc.name).font(face(20.)));
-            if now.is_none(){ui.colored_label(pal.orange,"Processus terminé ou devenu inaccessible");}
+            if now.is_none(){ui.colored_label(pal.orange,"The process has exited or is no longer accessible.");}
             ui.add_space(14.);
             let parent=self.data.processes.iter().find(|p|p.pid==proc.parent).map(|p|format!("{} ({})",p.name,p.pid)).unwrap_or_else(||proc.parent.to_string());
             Grid::new("details").spacing(vec2(24.,8.)).show(ui,|ui|{
-                for (k,v) in [("PID",proc.pid.to_string()),("Parent",parent),("Utilisateur",proc.user.clone()),("Durée",if proc.age==0{"—".into()}else{duration(proc.age)}),
+                for (k,v) in [("PID",proc.pid.to_string()),("Parent",parent),("User",proc.user.clone()),("Elapsed time",if proc.age==0{"—".into()}else{duration(proc.age)}),
                     ("CPU",if proc.measured{pct(proc.cpu)}else{"—".into()}),
-                    (if proc.rss {"Mémoire RSS"}else{"Empreinte mémoire"},if proc.measured{ram(proc.ram)}else{"—".into()}),
-                    ("Lecture",io(proc,proc.read)),("Écriture",io(proc,proc.write))]{
+                    (if proc.rss {"Resident memory (RSS)"}else{"Memory footprint"},if proc.measured{ram(proc.ram)}else{"—".into()}),
+                    ("Read",io(proc,proc.read)),("Write",io(proc,proc.write))]{
                     ui.label(RichText::new(k).color(pal.soft));ui.label(v);ui.end_row();
                 }
             });
             ui.add_space(14.);
-            ui.label(RichText::new("Exécutable").color(pal.soft));
+            ui.label(RichText::new("Executable").color(pal.soft));
             ui.add_space(4.);
-            if proc.path.is_empty(){ui.label("Chemin indisponible");}
+            if proc.path.is_empty(){ui.label("Path unavailable");}
             else {
                 ui.add(Label::new(RichText::new(&proc.path).monospace()).selectable(true).wrap());
                 ui.add_space(10.);
-                if ui.button(" Copier le chemin ").clicked(){ctx.copy_text(proc.path.clone());}
+                if ui.button("Copy path").clicked(){ctx.copy_text(proc.path.clone());}
             }
-            if proc.rss {ui.add_space(12.);ui.label("macOS limite l’accès à ce processus. Le CPU et la mémoire résidente (RSS) viennent de ps.");}
+            if proc.rss {ui.add_space(12.);ui.label("macOS restricts access to this process. Pulse uses ps for average CPU usage and resident memory (RSS).");}
             ui.add_space(10.);
         });
         if !open {
@@ -530,6 +534,17 @@ fn metrics(p: &Painter, y: f32, at: &impl Fn(usize) -> f32, row: &Row, data: &Sa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_rate_distinguishes_idle_from_unavailable() {
+        let mut proc = Proc::default();
+        assert_eq!(io(&proc, 0.), "—");
+        proc.measured = true;
+        assert_eq!(io(&proc, 0.), "0 B/s");
+        proc.rss = true;
+        assert_eq!(io(&proc, 0.), "—");
+    }
+
     #[test]
     fn cpu_bars_use_all_logical_cores() {
         assert_eq!(cpu_share(110., 11), 0.1);

@@ -103,12 +103,7 @@ impl Collector {
                 .then_with(|| a.name.cmp(&b.name))
         });
 
-        // Un paquet qui passe par un VPN apparaît aussi sur son interface physique.
-        let physical = interfaces
-            .iter()
-            .filter(|n| n.name.starts_with("en") || n.name.starts_with("pdp_ip"));
-        let (download, upload) =
-            physical.fold((0., 0.), |(d, u), n| (d + n.download, u + n.upload));
+        let (download, upload) = network_rates(&interfaces);
         let (disk_free, disk_total) = disk_space();
         let processes = self.processes(seconds);
         let s = &self.system;
@@ -152,7 +147,7 @@ impl Collector {
             if let Some(usage) = usage(pid) {
                 p.measured = true;
                 p.ram = usage.ri_phys_footprint;
-                // Un PID peut être réutilisé après la fin d'un processus.
+                // macOS can reuse a PID after a process exits.
                 if let Some(old) = self.previous.get(&p.pid)
                     && usage.ri_proc_start_abstime == old.ri_proc_start_abstime
                 {
@@ -180,8 +175,16 @@ impl Collector {
     }
 }
 
+fn network_rates(interfaces: &[Interface]) -> (f64, f64) {
+    // The physical interface already counts packets sent through a VPN tunnel.
+    interfaces
+        .iter()
+        .filter(|n| n.name.starts_with("en") || n.name.starts_with("pdp_ip"))
+        .fold((0., 0.), |(d, u), n| (d + n.download, u + n.upload))
+}
+
 fn disk_space() -> (u64, u64) {
-    // SAFETY: statfs écrit dans la structure fournie et lit un chemin terminé par NUL.
+    // SAFETY: statfs reads a NUL-terminated path and writes to the supplied struct.
     unsafe {
         let mut fs = zeroed();
         if libc::statfs(c"/System/Volumes/Data".as_ptr(), &mut fs) != 0 {
@@ -194,7 +197,7 @@ fn disk_space() -> (u64, u64) {
 
 #[allow(deprecated)]
 fn tick_seconds() -> f64 {
-    // SAFETY: mach_timebase_info remplit les deux champs entiers sur succès.
+    // SAFETY: mach_timebase_info fills both integer fields on success.
     unsafe {
         let mut info = zeroed();
         if libc::mach_timebase_info(&mut info) == 0 && info.denom != 0 {
@@ -206,7 +209,7 @@ fn tick_seconds() -> f64 {
 }
 
 fn pids() -> Vec<i32> {
-    // SAFETY: le premier appel demande une taille, le second reçoit la taille en octets.
+    // SAFETY: The first call requests a count. The second gets the buffer size in bytes.
     unsafe {
         let count = libc::proc_listallpids(std::ptr::null_mut(), 0).max(0) as usize;
         let mut ids = vec![0i32; count + 64];
@@ -217,7 +220,7 @@ fn pids() -> Vec<i32> {
 }
 
 fn usage(pid: i32) -> Option<libc::rusage_info_v2> {
-    // SAFETY: la structure correspond à RUSAGE_INFO_V2.
+    // SAFETY: The output struct matches RUSAGE_INFO_V2.
     unsafe {
         let mut info: libc::rusage_info_v2 = zeroed();
         (libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, &raw mut info as _) == 0).then_some(info)
@@ -225,7 +228,7 @@ fn usage(pid: i32) -> Option<libc::rusage_info_v2> {
 }
 
 fn describe(pid: i32, now: u64, users: &mut HashMap<u32, String>) -> Option<Proc> {
-    // SAFETY: chaque appel reçoit un tampon initialisé de la taille indiquée.
+    // SAFETY: Each call receives an initialized buffer of the specified size.
     unsafe {
         let mut info: libc::proc_bsdinfo = zeroed();
         let (parent, uid, comm, age) = if libc::proc_pidinfo(
@@ -279,7 +282,7 @@ fn describe(pid: i32, now: u64, users: &mut HashMap<u32, String>) -> Option<Proc
 }
 
 fn user_name(uid: u32) -> String {
-    // SAFETY: pw_name est lu avant que le tampon de getpwuid_r soit libéré.
+    // SAFETY: We copy pw_name before the getpwuid_r buffer goes out of scope.
     unsafe {
         let mut pwd = zeroed();
         let mut result = std::ptr::null_mut();
@@ -295,8 +298,8 @@ fn user_name(uid: u32) -> String {
     }
 }
 
-// ps peut lire les services d'autres comptes. Il donne la mémoire résidente
-// et une moyenne CPU, mais aucune mesure d'entrées/sorties par processus.
+// For services owned by other users, ps can report resident memory and
+// average CPU usage. Per-process I/O rates remain unavailable.
 fn fill_protected(processes: &mut [Proc]) {
     let mut missing: HashMap<_, _> = processes
         .iter_mut()
@@ -313,7 +316,11 @@ fn fill_protected(processes: &mut [Proc]) {
     else {
         return;
     };
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
+    apply_ps_output(&mut missing, &String::from_utf8_lossy(&out.stdout));
+}
+
+fn apply_ps_output(missing: &mut HashMap<u32, &mut Proc>, output: &str) {
+    for line in output.lines() {
         let mut fields = line.split_ascii_whitespace();
         if let (Some(pid), Some(rss), Some(cpu), Some(age)) = (
             fields.next().and_then(|v| v.parse::<u32>().ok()),
@@ -345,6 +352,36 @@ fn elapsed(value: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_totals_include_cellular_and_exclude_vpn_tunnels() {
+        let interfaces = [("en0", 40., 5.), ("pdp_ip0", 10., 3.), ("utun3", 35., 4.)].map(
+            |(name, download, upload)| Interface {
+                name: name.into(),
+                download,
+                upload,
+                ..Default::default()
+            },
+        );
+        assert_eq!(network_rates(&interfaces), (50., 8.));
+        assert_eq!(network_rates(&interfaces[2..]), (0., 0.));
+    }
+
+    #[test]
+    fn ps_fallback_converts_rss_to_bytes_and_skips_invalid_rows() {
+        let mut service = Proc::default();
+        let mut unreadable = Proc::default();
+        let mut missing = HashMap::from([(42, &mut service), (58, &mut unreadable)]);
+        apply_ps_output(
+            &mut missing,
+            "58  -  0.0  00:01\n   42   8192  1.5  02:10\n",
+        );
+        assert_eq!(service.ram, 8192 * 1024);
+        assert_eq!(service.cpu, 1.5);
+        assert_eq!(service.age, 130);
+        assert!(service.rss && service.measured);
+        assert!(!unreadable.measured);
+    }
 
     #[test]
     fn ps_elapsed_time() {
