@@ -1,7 +1,5 @@
 # Pulse
 
-[![Tests](https://github.com/zeggais/pulse/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/zeggais/pulse/actions/workflows/tests.yml)
-
 Pulse is a macOS activity monitor written in Rust. It samples CPU, memory, disk, and network activity once a second. You can see how much an app uses across all its helper processes, then expand the group to find the process behind a spike.
 
 ## Build and run
@@ -51,5 +49,3 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 The suite checks process grouping and search, chart history, unit conversions, keyboard and mouse controls, and the fallback for restricted processes. A live test takes two samples and checks the test process itself.
-
-The [Tests workflow](.github/workflows/tests.yml) runs `cargo test --locked` on macOS for each commit in a branch push. When you push several commits together, each gets its own job in the [same workflow run](https://github.com/zeggais/pulse/actions/workflows/tests.yml).
