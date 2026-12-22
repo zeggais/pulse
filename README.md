@@ -49,3 +49,9 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 The suite checks process grouping and search, chart history, unit conversions, keyboard and mouse controls, and the fallback for restricted processes. A live test takes two samples and checks the test process itself.
+
+## License
+
+Pulse is available under the [MIT License](LICENSE). Copyright (c) 2026 Saïd Zeggai.
+
+Third-party dependencies and fonts retain their own licenses.
