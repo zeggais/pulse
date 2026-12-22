@@ -1,0 +1,639 @@
+mod charts;
+mod icons;
+mod metrics;
+mod model;
+mod table;
+mod ui;
+use crate::{
+    charts::History,
+    metrics::{Collector, Proc, Sample},
+    model::{List, Sort},
+    ui::*,
+};
+use eframe::egui::*;
+use std::{
+    collections::HashMap,
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn main() -> eframe::Result {
+    let viewport = ViewportBuilder::default()
+        .with_title("Pulse")
+        .with_titlebar_shown(false)
+        .with_title_shown(false)
+        .with_fullsize_content_view(true)
+        .with_inner_size([1190., 793.])
+        .with_min_inner_size([970., 625.]);
+    let options = eframe::NativeOptions {
+        viewport,
+        centered: true,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Pulse",
+        options,
+        Box::new(|cc| Ok(Box::new(Pulse::new(cc.egui_ctx.clone())))),
+    )
+}
+
+fn read_theme(path: &std::path::Path) -> Theme {
+    match std::fs::read_to_string(path).as_deref().map(str::trim) {
+        Ok("light") => Theme::Light,
+        _ => Theme::Dark,
+    }
+}
+fn save_theme(path: &std::path::Path, theme: Theme) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(
+        path,
+        match theme {
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+        },
+    )
+}
+struct Pulse {
+    theme_file: Option<std::path::PathBuf>,
+    tab: Tab,
+    data: Sample,
+    history: History,
+    frozen: Option<History>,
+    span: u32,
+    rx: Receiver<(Instant, Sample)>,
+    paused: bool,
+    list: List,
+    icons: HashMap<String, Option<TextureHandle>>,
+    selected: Option<Proc>,
+    focus_requested: bool,
+    search_focus: bool,
+    reset_scroll: bool,
+    user: String,
+    error: bool,
+}
+impl Pulse {
+    fn new(ctx: Context) -> Self {
+        setup(&ctx);
+        let theme_file = std::env::var_os("HOME").map(|home| {
+            std::path::PathBuf::from(home)
+                .join("Library/Application Support/local.monitor.pulse/theme")
+        });
+        if let Some(file) = &theme_file {
+            ctx.set_theme(read_theme(file));
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let mut collector = Collector::new();
+            collector.sample();
+            thread::sleep(Duration::from_millis(330));
+            loop {
+                let t = Instant::now();
+                let data = collector.sample();
+                if tx.send((t, data)).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+                thread::sleep(Duration::from_secs(1).saturating_sub(t.elapsed()));
+            }
+        });
+        let mut app = Self::with_receiver(rx);
+        app.theme_file = theme_file;
+        app
+    }
+    fn with_receiver(rx: Receiver<(Instant, Sample)>) -> Self {
+        Self {
+            theme_file: None,
+            tab: Tab::Home,
+            data: Sample::default(),
+            history: History::default(),
+            frozen: None,
+            span: 60,
+            rx,
+            paused: false,
+            list: List::default(),
+            icons: HashMap::new(),
+            selected: None,
+            focus_requested: false,
+            search_focus: false,
+            reset_scroll: false,
+            user: std::env::var("USER").unwrap_or_default(),
+            error: false,
+        }
+    }
+    fn switch(&mut self, tab: Tab) {
+        if self.tab == tab {
+            return;
+        }
+        self.tab = tab;
+        self.list.sort = match tab {
+            Tab::Ram => Sort::Ram,
+            Tab::Disk => Sort::Read,
+            _ => Sort::Cpu,
+        };
+        self.list.ascending = false;
+        self.reset_scroll = true;
+        self.search_focus = false;
+        self.list.refresh(&self.data);
+    }
+    fn toggle(&mut self) {
+        if self.data.total == 0 {
+            return;
+        }
+        self.paused = !self.paused;
+        self.frozen = self.paused.then(|| self.history.clone());
+    }
+
+    fn header(&mut self, ui: &Ui, r: Rect) {
+        let pal = palette(ui.ctx());
+        let p = ui.painter();
+        let cy = r.center().y;
+        let drag = ui.interact(r, Id::new("titlebar"), Sense::click_and_drag());
+        if drag.drag_started() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        if drag.double_clicked() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(
+                !ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false)),
+            ));
+        }
+        p.rect_filled(r, 0., pal.panel);
+        let logo = pos2(r.left() + 100., cy);
+        p.rect_filled(
+            Rect::from_center_size(logo, Vec2::splat(32.)),
+            9.,
+            Color32::from_rgb(63, 230, 187),
+        );
+        p.add(Shape::line(
+            [
+                (-12., 1.),
+                (-7., 1.),
+                (-3., -9.),
+                (2., 9.),
+                (6., -2.),
+                (8., 1.),
+                (12., 1.),
+            ]
+            .map(|(x, y)| logo + vec2(x, y))
+            .to_vec(),
+            Stroke::new(2.4_f32, Color32::from_rgb(18, 46, 69)),
+        ));
+        txt(p, logo.x + 25., cy, LEFT, "Pulse", 22., pal.text);
+        let gap = ((r.width() - 952.) / 7.).clamp(0., 27.);
+        let mut x = r.left() + 214. + gap;
+        for (i, tab) in Tab::ALL.into_iter().enumerate() {
+            let w = [150., 80., 115., 100., 102.][i] + gap * 0.45;
+            let response = hit(ui, rect(x, r.top() + 7., w, r.height() - 7.), ("tab", i));
+            if response.clicked() {
+                self.switch(tab);
+            }
+            let on = self.tab == tab;
+            let c = if on {
+                tab.color(pal)
+            } else if response.hovered() {
+                pal.text
+            } else {
+                pal.soft
+            };
+            let left = x + 10. + gap * 0.225;
+            if on || response.hovered() {
+                p.rect_filled(
+                    rect(x, cy - 18., w - 5., 36.),
+                    18.,
+                    tint(c, if on { 26 } else { 12 }),
+                );
+            }
+            tab.icon(p, pos2(left + 9., cy), c);
+            txt(p, left + 26., cy, LEFT, tab.label(), 14., c);
+            x += w;
+        }
+        let right = r.right() - 24.;
+        let (status, c) = if self.error {
+            ("Erreur", pal.orange)
+        } else if self.paused {
+            ("En pause", pal.orange)
+        } else if self.data.total == 0 {
+            ("Mesure…", pal.dim)
+        } else {
+            ("En direct", pal.green)
+        };
+        let label = txt(p, right - 87., cy, RIGHT, status, 13., c);
+        let dark = ui.ctx().theme() == Theme::Dark;
+        let button = rect(right - 73., cy - 16., 32., 32.);
+        let toggle = hit(ui, button, "theme").on_hover_text(if dark {
+            "Passer en mode clair"
+        } else {
+            "Passer en mode sombre"
+        });
+        let fill = if toggle.hovered() {
+            pal.high
+        } else {
+            pal.panel
+        };
+        p.rect(
+            button,
+            9.,
+            fill,
+            Stroke::new(1_f32, pal.line),
+            StrokeKind::Inside,
+        );
+        let center = button.center();
+        if dark {
+            let stroke = Stroke::new(1.6_f32, pal.orange);
+            p.circle_stroke(center, 4., stroke);
+            for k in 0..8 {
+                let v = Vec2::angled(k as f32 * std::f32::consts::FRAC_PI_4);
+                p.line_segment([center + v * 6.8, center + v * 9.], stroke);
+            }
+        } else {
+            p.circle_filled(center, 8., pal.text);
+            p.circle_filled(center + vec2(3.5, -3.5), 7.4, fill);
+        }
+        if toggle.clicked() {
+            let theme = if dark { Theme::Light } else { Theme::Dark };
+            ui.ctx().set_theme(theme);
+            if let Some(path) = &self.theme_file
+                && let Err(error) = save_theme(path, theme)
+            {
+                eprintln!("Impossible de mémoriser le thème de Pulse, {error}");
+            }
+            ui.ctx().request_repaint();
+        }
+        p.circle_filled(pos2(label.left() - 12., cy), 4., c);
+        let b = rect(right - 32., cy - 16., 32., 32.);
+        let response = hit(ui, b, "pause").on_hover_text(if self.paused {
+            "Reprendre (espace)"
+        } else {
+            "Figer les mesures (espace)"
+        });
+        p.rect(
+            b,
+            9.,
+            if response.hovered() {
+                pal.high
+            } else {
+                pal.panel
+            },
+            Stroke::new(1_f32, pal.line),
+            StrokeKind::Inside,
+        );
+        let mid = b.center();
+        if self.paused {
+            p.add(Shape::convex_polygon(
+                vec![
+                    mid + vec2(-4., -6.),
+                    mid + vec2(6., 0.),
+                    mid + vec2(-4., 6.),
+                ],
+                pal.text,
+                Stroke::NONE,
+            ));
+        } else {
+            for d in [-3., 3.] {
+                p.rect_filled(
+                    Rect::from_center_size(mid + vec2(d, 0.), vec2(2.6, 12.)),
+                    1.,
+                    pal.text,
+                );
+            }
+        }
+        if response.clicked() {
+            self.toggle();
+        }
+    }
+
+    fn network(&self, ui: &mut Ui, r: Rect) {
+        let pal = palette(ui.ctx());
+        let p = ui.painter();
+        panel(p, r);
+        let x = r.left() + 21.;
+        let y = r.top();
+        let w = r.width() - 42.;
+        txt(p, x, y + 29., LEFT, "Interfaces réseau", 18., pal.text);
+        txt(
+            p,
+            x + w,
+            y + 29.,
+            RIGHT,
+            "Compteurs cumulés par interface",
+            -12.5,
+            pal.soft,
+        );
+        p.hline(x..=x + w, y + 52., Stroke::new(1_f32, pal.line));
+        let cols = [0., 0.38, 0.57, 0.78, 1.];
+        for (i, label) in [
+            "Interface",
+            "Réception",
+            "Envoi",
+            "Données reçues",
+            "Données envoyées",
+        ]
+        .iter()
+        .enumerate()
+        {
+            txt(
+                p,
+                x + w * cols[i],
+                y + 75.,
+                if i == 0 { LEFT } else { RIGHT },
+                label,
+                13.,
+                pal.soft,
+            );
+        }
+        if self.data.interfaces.is_empty() {
+            txt(
+                p,
+                r.center().x,
+                r.center().y,
+                MID,
+                "Aucune interface active",
+                15.,
+                pal.soft,
+            );
+            return;
+        }
+        let mut child =
+            ui.new_child(UiBuilder::new().max_rect(rect(x, y + 94., w + 14., r.height() - 106.)));
+        ScrollArea::vertical().id_salt("network").show_rows(
+            &mut child,
+            43.,
+            self.data.interfaces.len(),
+            |ui, range| {
+                for i in range {
+                    let (_, r) = ui.allocate_space(vec2(w, 43.));
+                    let p = ui.painter();
+                    p.hline(x..=x + w, r.top(), Stroke::new(1_f32, pal.line));
+                    let net = &self.data.interfaces[i];
+                    let cy = r.center().y;
+                    let label = if net.name.starts_with("utun") {
+                        format!("{}   ·   Tunnel", net.name)
+                    } else {
+                        net.name.clone()
+                    };
+                    txt(p, x, cy, LEFT, label, 14., pal.text);
+                    for (j, val) in [
+                        rate(net.download),
+                        rate(net.upload),
+                        bytes(net.received),
+                        bytes(net.sent),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        txt(
+                            p,
+                            x + w * cols[j + 1],
+                            cy,
+                            RIGHT,
+                            val,
+                            14.,
+                            [pal.orange, pal.purple, pal.text, pal.text][j],
+                        );
+                    }
+                }
+            },
+        );
+    }
+
+    fn keys(&mut self, ctx: &Context) {
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if self.selected.take().is_none() {
+                self.list.query.clear();
+                self.list.refresh(&self.data);
+                self.reset_scroll = true;
+            }
+        } else if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            if self.tab == Tab::Net {
+                self.switch(Tab::Home);
+            }
+            self.focus_requested = true;
+        } else if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(Key::Space)) {
+            self.toggle();
+        }
+        for (i, key) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5]
+            .into_iter()
+            .enumerate()
+        {
+            if ctx.input_mut(|input| input.consume_key(Modifiers::COMMAND, key)) {
+                self.switch(Tab::ALL[i]);
+            }
+        }
+    }
+}
+
+impl eframe::App for Pulse {
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.render(ctx);
+    }
+}
+impl Pulse {
+    fn render(&mut self, ctx: &Context) {
+        self.keys(ctx);
+        match self.rx.try_recv() {
+            Ok((time, s)) => {
+                self.history.push(time, &s);
+                if !self.paused {
+                    self.data = s;
+                    self.list.refresh(&self.data);
+                }
+            }
+            Err(mpsc::TryRecvError::Disconnected) => self.error = true,
+            _ => {}
+        }
+        let pal = palette(ctx);
+        CentralPanel::default()
+            .frame(Frame::NONE.fill(pal.bg))
+            .show(ctx, |ui| {
+                let r = ui.max_rect();
+                let x = r.left() + 24.;
+                let w = r.width() - 48.;
+                self.header(ui, r.with_max_y(r.top() + 68.));
+                if self.data.total == 0 {
+                    txt(
+                        ui.painter(),
+                        r.center().x,
+                        r.center().y,
+                        MID,
+                        if self.error {
+                            "Mesures indisponibles"
+                        } else {
+                            "Lecture des compteurs du Mac…"
+                        },
+                        16.,
+                        pal.soft,
+                    );
+                    return;
+                }
+                let y = r.top() + 80.;
+                let home = self.tab == Tab::Home;
+                let h = if home { 193. } else { 238. };
+                let area = rect(x, y, w, h);
+                let history = self.frozen.as_ref().unwrap_or(&self.history);
+                if home {
+                    if let Some(tab) = history.overview(ui, area, &self.data) {
+                        self.switch(tab);
+                        ctx.request_repaint();
+                    }
+                } else {
+                    history.detail(ui, area, self.tab, &self.data, &mut self.span);
+                }
+                let top = area.bottom() + 12.;
+                let body = rect(x, top, w, r.bottom() - top - 42.);
+                if self.tab == Tab::Net {
+                    self.network(ui, body);
+                } else {
+                    self.table(ui, body);
+                }
+                let s = &self.data;
+                let sy = r.bottom() - 21.;
+                txt(
+                    ui.painter(),
+                    x,
+                    sy,
+                    LEFT,
+                    format!(
+                        "{}        {}        {} processus",
+                        s.chip,
+                        s.os,
+                        s.processes.len()
+                    ),
+                    -12.,
+                    pal.dim,
+                );
+                txt(
+                    ui.painter(),
+                    x + w,
+                    sy,
+                    RIGHT,
+                    format!(
+                        "Démarré il y a {}        {}",
+                        duration(s.uptime),
+                        if self.paused {
+                            "Affichage en pause"
+                        } else {
+                            "Mesure chaque seconde"
+                        }
+                    ),
+                    -12.,
+                    pal.dim,
+                );
+            });
+        self.inspector(ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn remembers_theme() {
+        let path = std::env::temp_dir().join(format!("pulse-theme-{}", std::process::id()));
+        assert_eq!(read_theme(&path), Theme::Dark);
+        for theme in [Theme::Light, Theme::Dark] {
+            save_theme(&path, theme).unwrap();
+            assert_eq!(read_theme(&path), theme);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn interact_with_live_table() {
+        let ctx = Context::default();
+        setup(&ctx);
+        let (tx, rx) = mpsc::channel();
+        let mut app = Pulse::with_receiver(rx);
+        let sample = Sample {
+            total: 1_000_000_000,
+            processes: vec![
+                Proc {
+                    pid: 20,
+                    name: "alpha".into(),
+                    path: "/bin/alpha".into(),
+                    cpu: 40.,
+                    ram: 100,
+                    measured: true,
+                    ..Default::default()
+                },
+                Proc {
+                    pid: 32,
+                    name: "beta".into(),
+                    path: "/bin/beta".into(),
+                    cpu: 5.,
+                    ram: 900,
+                    measured: true,
+                    ..Default::default()
+                },
+                Proc {
+                    pid: 40,
+                    name: "alpha".into(),
+                    path: "/bin/alpha".into(),
+                    cpu: 2.,
+                    ram: 150,
+                    measured: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        tx.send((Instant::now(), sample.clone())).unwrap();
+        let frame = |app: &mut Pulse, events| {
+            let input = RawInput {
+                screen_rect: Some(rect(0., 0., 1190., 793.)),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.render(ctx));
+        };
+        let click = |app: &mut Pulse, x, y| {
+            let pos = pos2(x, y);
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            frame(app, vec![]);
+        };
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        assert_eq!(ctx.theme(), Theme::Dark);
+        click(&mut app, 1109., 34.);
+        assert_eq!(ctx.theme(), Theme::Light);
+        click(&mut app, 1109., 34.);
+        assert_eq!(ctx.theme(), Theme::Dark);
+        assert_eq!(app.list.rows.len(), 2);
+        click(&mut app, 130., 405.);
+        assert_eq!(app.list.rows.len(), 4);
+        click(&mut app, 135., 448.);
+        assert_eq!(app.selected.as_ref().unwrap().pid, 20);
+        app.selected = None;
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        click(&mut app, 696., 368.);
+        assert_eq!(app.list.rows[0].proc.pid, 32);
+        click(&mut app, 1149., 34.);
+        assert!(app.paused);
+        tx.send((Instant::now(), Sample { cpu: 77., ..sample }))
+            .unwrap();
+        frame(&mut app, vec![]);
+        assert_eq!(app.data.cpu, 0.);
+        click(&mut app, 130., 219.);
+        assert!(app.tab == Tab::Ram);
+        click(&mut app, 450., 34.);
+        assert!(app.tab == Tab::Cpu);
+        click(&mut app, 1040., 374.);
+        frame(&mut app, vec![Event::Text("beta".into())]);
+        assert_eq!(app.list.rows.len(), 1);
+        assert_eq!(app.list.rows[0].proc.name, "beta");
+    }
+}
